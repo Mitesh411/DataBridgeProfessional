@@ -1,0 +1,936 @@
+openapi: 3.1.0
+info:
+  title: DataBridge Professional API
+  version: 1.0.0
+  description: |
+    HTTP API for database discovery, migration preflight and jobs, health probes,
+    metrics, and audit export. The API has no authentication or authorization;
+    keep it on a trusted network. CORS is not an access-control boundary.
+servers:
+  - url: http://localhost:3000
+    description: Vite development server
+  - url: http://127.0.0.1:3001
+    description: Standalone backend default
+tags:
+  - name: Health
+  - name: Database discovery
+  - name: Preflight
+  - name: Migration jobs
+  - name: Observability
+paths:
+  /health/live:
+    get:
+      tags: [Health]
+      summary: Check whether the backend process is responding
+      operationId: getLiveness
+      responses:
+        '200':
+          description: The backend process is live.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, status]
+                properties:
+                  ok:
+                    const: true
+                  status:
+                    const: live
+              example:
+                ok: true
+                status: live
+  /health/ready:
+    get:
+      tags: [Health]
+      summary: Check whether persistent job storage is ready
+      operationId: getReadiness
+      responses:
+        '200':
+          description: Persistent job storage initialized successfully.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, status]
+                properties:
+                  ok:
+                    const: true
+                  status:
+                    const: ready
+              example:
+                ok: true
+                status: ready
+        '503':
+          description: Job storage is unavailable or not configured.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, status, message]
+                properties:
+                  ok:
+                    const: false
+                  status:
+                    const: not_ready
+                  message:
+                    type: string
+              example:
+                ok: false
+                status: not_ready
+                message: Persistent job storage is unavailable or not configured.
+  /api/test-db-connection:
+    post:
+      tags: [Database discovery]
+      summary: Test a database connection
+      operationId: testDatabaseConnection
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Connection'
+      responses:
+        '200':
+          description: Connection established successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageSuccess'
+              example:
+                ok: true
+                message: Connection successful.
+        '400':
+          description: Invalid connection details or a connection/database error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/list-tables:
+    post:
+      tags: [Database discovery]
+      summary: List base tables in a database
+      operationId: listDatabaseTables
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Connection'
+      responses:
+        '200':
+          description: Table metadata was retrieved.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, tables]
+                properties:
+                  ok:
+                    const: true
+                  tables:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/TableSummary'
+        '400':
+          description: Invalid connection details or a database discovery error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/table-schema:
+    post:
+      tags: [Database discovery]
+      summary: Retrieve a table's column metadata
+      operationId: getTableSchema
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/Connection'
+                - type: object
+                  required: [table]
+                  properties:
+                    table:
+                      type: string
+                      minLength: 1
+      responses:
+        '200':
+          description: Column metadata was retrieved.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, columns]
+                properties:
+                  ok:
+                    const: true
+                  columns:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ColumnMetadata'
+        '400':
+          description: Missing request values or a database discovery error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/table-foreign-keys:
+    post:
+      tags: [Database discovery]
+      summary: Retrieve a table's foreign-key references
+      operationId: getTableForeignKeys
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/Connection'
+                - type: object
+                  required: [table]
+                  properties:
+                    table:
+                      type: string
+                      minLength: 1
+      responses:
+        '200':
+          description: Foreign-key metadata was retrieved.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, foreignKeys]
+                properties:
+                  ok:
+                    const: true
+                  foreignKeys:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ForeignKey'
+        '400':
+          description: Missing request values or a database discovery error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/preflight:
+    post:
+      tags: [Preflight]
+      summary: Analyze a proposed transfer without changing database data
+      operationId: runTransferPreflight
+      description: |
+        Read-only preflight currently supports MySQL and MariaDB transfer plans.
+        PostgreSQL and SQL Server are supported for connection and discovery, but
+        this operation returns 501 for those engines.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferPlanRequest'
+      responses:
+        '200':
+          description: Preflight report generated.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, report]
+                properties:
+                  ok:
+                    const: true
+                  report:
+                    $ref: '#/components/schemas/PreflightReport'
+        '400':
+          description: Invalid plan or a preflight database error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '501':
+          description: Preflight is not implemented for the requested database engine.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/mapped-transfer:
+    post:
+      tags: [Migration jobs]
+      summary: Create and enqueue a migration job
+      operationId: createMigrationJob
+      description: |
+        The backend runs a fresh preflight before accepting the job. A blocking
+        report returns 409; review it and retry with allowBlockingFindings set
+        to true and approvedBlockingFingerprint equal to the returned fingerprint.
+        PostgreSQL and SQL Server transfer execution is not enabled. The accepted
+        request returns a job identifier; poll its status for progress.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MappedTransferRequest'
+      responses:
+        '202':
+          description: Job was created and queued.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, jobId, state]
+                properties:
+                  ok:
+                    const: true
+                  jobId:
+                    type: string
+                    format: uuid
+                  state:
+                    $ref: '#/components/schemas/JobState'
+              example:
+                ok: true
+                jobId: 7a84d14b-1d3b-4b54-a41a-5cb9a76e79c8
+                state: Queued
+        '400':
+          description: Invalid request or transfer validation/database error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Blocking preflight findings require explicit approval.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PreflightBlockedResponse'
+        '501':
+          description: Transfer execution is not implemented for the requested engine.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Job encryption key is missing or invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/migration-jobs:
+    get:
+      tags: [Migration jobs]
+      summary: List persisted migration jobs
+      operationId: listMigrationJobs
+      responses:
+        '200':
+          description: Public migration job summaries.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, jobs]
+                properties:
+                  ok:
+                    const: true
+                  jobs:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MigrationJob'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/migration-jobs/{id}:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    get:
+      tags: [Migration jobs]
+      summary: Get the status and public details of a migration job
+      operationId: getMigrationJob
+      responses:
+        '200':
+          description: The requested migration job.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, job]
+                properties:
+                  ok:
+                    const: true
+                  job:
+                    $ref: '#/components/schemas/MigrationJob'
+        '404':
+          description: No job with this identifier exists.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/migration-jobs/{id}/pause:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    post:
+      tags: [Migration jobs]
+      summary: Request that a queued or running job pause
+      operationId: pauseMigrationJob
+      description: A running job pauses at a committed batch boundary.
+      responses:
+        '202':
+          description: Pause request accepted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobActionResponse'
+        '404':
+          description: No job with this identifier exists.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Job is not in a state that can be paused.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/migration-jobs/{id}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    post:
+      tags: [Migration jobs]
+      summary: Request cancellation of a queued, running, or paused job
+      operationId: cancelMigrationJob
+      description: A running job cancels at a committed batch boundary.
+      responses:
+        '202':
+          description: Cancellation request accepted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobActionResponse'
+        '404':
+          description: No job with this identifier exists.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Job is not in a state that can be cancelled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/migration-jobs/{id}/resume:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    post:
+      tags: [Migration jobs]
+      summary: Revalidate and resume a paused or failed job
+      operationId: resumeMigrationJob
+      description: |
+        The backend repeats preflight. If blocking findings remain, the response
+        includes the current report; approve only after review by sending
+        allowBlockingFindings and the matching approvedBlockingFingerprint.
+        PostgreSQL and SQL Server transfer execution is not enabled.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResumeRequest'
+      responses:
+        '202':
+          description: Resume request accepted and the job queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobActionResponse'
+        '404':
+          description: No job with this identifier exists.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Job state does not allow resume, or blockers need approval.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/PreflightBlockedResponse'
+        '501':
+          description: Transfer execution is not implemented for the requested engine.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/metrics:
+    get:
+      tags: [Observability]
+      summary: Export migration metrics in Prometheus text format
+      operationId: getMigrationMetrics
+      responses:
+        '200':
+          description: Prometheus exposition format metrics.
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: |
+                # HELP databridge_migration_jobs Number of migration jobs by state.
+                # TYPE databridge_migration_jobs gauge
+                databridge_migration_jobs{state="Queued"} 0
+        '500':
+          description: Metrics could not be collected.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/audit-export:
+    get:
+      tags: [Observability]
+      summary: Download the durable audit event log
+      operationId: exportAuditEvents
+      responses:
+        '200':
+          description: JSON audit export; the response is sent as an attachment.
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+              description: Attachment filename is databridge-audit.json.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [exportedAt, events]
+                properties:
+                  exportedAt:
+                    type: string
+                    format: date-time
+                  events:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AuditEvent'
+        '500':
+          $ref: '#/components/responses/InternalError'
+components:
+  parameters:
+    JobId:
+      name: id
+      in: path
+      required: true
+      description: Migration job identifier.
+      schema:
+        type: string
+        pattern: '^[0-9a-fA-F-]{36}$'
+  responses:
+    InternalError:
+      description: An unexpected server or persistence error.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+  schemas:
+    Connection:
+      type: object
+      description: Database connection settings. Passwords are accepted in request bodies and are never returned by job APIs.
+      required: [host, database]
+      properties:
+        engine:
+          $ref: '#/components/schemas/DatabaseEngine'
+          default: mysql
+        host:
+          type: string
+          minLength: 1
+        port:
+          type: integer
+          description: Defaults to 3306 for MySQL/MariaDB, 5432 for PostgreSQL, or 1433 for SQL Server.
+        user:
+          type: string
+          default: ''
+        password:
+          type: string
+          writeOnly: true
+          default: ''
+        database:
+          type: string
+          minLength: 1
+    DatabaseEngine:
+      type: string
+      enum: [mysql, mariadb, postgresql, sqlserver]
+    TableSummary:
+      type: object
+      required: [name, schema, rows, sizeBytes]
+      properties:
+        name:
+          type: string
+        schema:
+          type: string
+        rows:
+          type: [integer, 'null']
+          description: Estimated row count where the engine provides one.
+        sizeBytes:
+          type: [integer, 'null']
+          description: Estimated table size in bytes where the engine provides one.
+    ColumnMetadata:
+      type: object
+      required: [ordinal, columnName, columnType, dataType, isNullable, columnKey, columnDefault, extra, columnComment]
+      properties:
+        ordinal:
+          type: integer
+        columnName:
+          type: string
+        columnType:
+          type: string
+        dataType:
+          type: string
+        isNullable:
+          type: string
+          description: Engine-provided nullability indicator, commonly YES or NO.
+        columnKey:
+          type: string
+        columnDefault:
+          type: [string, 'null']
+        extra:
+          type: string
+        columnComment:
+          type: string
+    ForeignKey:
+      type: object
+      required: [columnName, referencedTable, referencedColumn]
+      properties:
+        columnName:
+          type: string
+        referencedTable:
+          type: string
+        referencedColumn:
+          type: string
+    TransferJob:
+      type: object
+      required: [sourceTable, targetTable, columnBindings]
+      properties:
+        sourceTable:
+          type: string
+          minLength: 1
+        targetTable:
+          type: string
+          minLength: 1
+        columnBindings:
+          type: object
+          minProperties: 1
+          additionalProperties:
+            oneOf:
+              - type: object
+                required: [kind, sourceColumn]
+                properties:
+                  kind:
+                    const: source
+                  sourceColumn:
+                    type: string
+                    minLength: 1
+              - type: object
+                required: [kind]
+                properties:
+                  kind:
+                    const: literal
+                  value:
+                    type: [string, 'null']
+        rowFilter:
+          type: object
+          properties:
+            requireSourceNonEmpty:
+              type: string
+    TransferPlanRequest:
+      type: object
+      required: [source, destination, jobs]
+      properties:
+        source:
+          $ref: '#/components/schemas/Connection'
+        destination:
+          $ref: '#/components/schemas/Connection'
+        jobs:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/TransferJob'
+        onDuplicate:
+          type: string
+          enum: [error, ignore]
+          default: error
+    MappedTransferRequest:
+      allOf:
+        - $ref: '#/components/schemas/TransferPlanRequest'
+        - type: object
+          properties:
+            batchSize:
+              type: integer
+              minimum: 1
+              maximum: 2000
+              default: 500
+            allowBlockingFindings:
+              type: boolean
+              default: false
+            approvedBlockingFingerprint:
+              type: string
+              description: Must match the blockingFingerprint from the current preflight report.
+    ResumeRequest:
+      type: object
+      properties:
+        onDuplicate:
+          type: string
+          enum: [error, ignore]
+          default: error
+        allowBlockingFindings:
+          type: boolean
+          default: false
+        approvedBlockingFingerprint:
+          type: string
+          description: Must match the blockingFingerprint from the current preflight report.
+    PreflightTableEvidence:
+      type: object
+      required: [host, database, table, exists, estimatedRows, estimatedBytes, primaryKeyColumns]
+      properties:
+        host:
+          type: string
+        database:
+          type: string
+        table:
+          type: string
+        exists:
+          type: boolean
+        estimatedRows:
+          type: [integer, 'null']
+        estimatedBytes:
+          type: [integer, 'null']
+        primaryKeyColumns:
+          type: array
+          items:
+            type: string
+    PreflightFinding:
+      type: object
+      required: [id, severity, title, detail, remediation]
+      properties:
+        id:
+          type: string
+        severity:
+          type: string
+          enum: [blocking, warning, info]
+        title:
+          type: string
+        detail:
+          type: string
+        remediation:
+          type: string
+        jobIndex:
+          type: integer
+        sourceTable:
+          type: string
+        targetTable:
+          type: string
+        column:
+          type: string
+    PreflightReport:
+      type: object
+      required: [generatedAt, readOnly, summary, blockingFingerprint, estimates, jobs, findings]
+      properties:
+        generatedAt:
+          type: string
+          format: date-time
+        readOnly:
+          const: true
+        summary:
+          type: object
+          required: [blocking, warning, info]
+          properties:
+            blocking:
+              type: integer
+            warning:
+              type: integer
+            info:
+              type: integer
+        blockingFingerprint:
+          type: string
+        estimates:
+          type: object
+          required: [rows, sourceBytes, runtimeSeconds, throughputRowsPerSecond]
+          properties:
+            rows:
+              type: [integer, 'null']
+            sourceBytes:
+              type: [integer, 'null']
+            runtimeSeconds:
+              type: [number, 'null']
+            throughputRowsPerSecond:
+              type: [number, 'null']
+        jobs:
+          type: array
+          items:
+            type: object
+            required: [jobIndex, source, target]
+            properties:
+              jobIndex:
+                type: integer
+              source:
+                $ref: '#/components/schemas/PreflightTableEvidence'
+              target:
+                $ref: '#/components/schemas/PreflightTableEvidence'
+        findings:
+          type: array
+          items:
+            $ref: '#/components/schemas/PreflightFinding'
+    JobState:
+      type: string
+      enum: [Draft, Validating, Ready, Queued, Running, Paused, Failed, Completed, Cancelled]
+    JobResult:
+      type: object
+      required: [jobIndex, sourceTable, targetTable, sourceRows, insertedRows, skippedRows, durationMs]
+      properties:
+        jobIndex:
+          type: integer
+        sourceTable:
+          type: string
+        targetTable:
+          type: string
+        sourceRows:
+          type: integer
+        insertedRows:
+          type: integer
+        skippedRows:
+          type: integer
+        durationMs:
+          type: number
+    PublicCheckpoint:
+      type: object
+      description: Cursor key material is intentionally omitted from the public response.
+      required: [jobIndex, sourceRows, insertedRows, skippedRows]
+      properties:
+        jobIndex:
+          type: integer
+        sourceRows:
+          type: integer
+        insertedRows:
+          type: integer
+        skippedRows:
+          type: integer
+    MigrationJob:
+      type: object
+      description: Public job representation. Encrypted configuration and raw checkpoint keys are omitted.
+      required: [id, state, createdAt, updatedAt, jobCount, batchSize, onDuplicate, totalRows, processedRows, insertedRows, skippedRows, currentJobIndex, checkpoint, results, pauseRequested, cancelRequested]
+      properties:
+        id:
+          type: string
+          format: uuid
+        state:
+          $ref: '#/components/schemas/JobState'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        startedAt:
+          type: string
+          format: date-time
+        completedAt:
+          type: string
+          format: date-time
+        jobCount:
+          type: integer
+        batchSize:
+          type: integer
+        onDuplicate:
+          type: string
+          enum: [error, ignore]
+        totalRows:
+          type: integer
+        processedRows:
+          type: integer
+        insertedRows:
+          type: integer
+        skippedRows:
+          type: integer
+        currentJobIndex:
+          type: integer
+        checkpoint:
+          oneOf:
+            - $ref: '#/components/schemas/PublicCheckpoint'
+            - type: 'null'
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/JobResult'
+        error:
+          type: string
+        pauseRequested:
+          type: boolean
+        cancelRequested:
+          type: boolean
+    JobActionResponse:
+      type: object
+      required: [ok, job]
+      properties:
+        ok:
+          const: true
+        job:
+          $ref: '#/components/schemas/MigrationJob'
+    PreflightBlockedResponse:
+      type: object
+      required: [ok, message, preflight]
+      properties:
+        ok:
+          const: false
+        message:
+          type: string
+        preflight:
+          $ref: '#/components/schemas/PreflightReport'
+    AuditEvent:
+      type: object
+      required: [id, timestamp, action, details]
+      properties:
+        id:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        action:
+          type: string
+        jobId:
+          type: string
+        details:
+          type: object
+          additionalProperties:
+            type: [string, number, boolean, 'null']
+    MessageSuccess:
+      type: object
+      required: [ok, message]
+      properties:
+        ok:
+          const: true
+        message:
+          type: string
+    ErrorResponse:
+      type: object
+      required: [ok, message]
+      properties:
+        ok:
+          const: false
+        message:
+          type: string

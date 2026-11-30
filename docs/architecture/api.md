@@ -1,6 +1,6 @@
 # REST API Reference
 
-DataBridge Pro integrates with a simulated backend via a custom Vite plugin (`testDbConnectionPlugin.ts`). It handles MySQL database connections, explores schemas, and executes migration batches. All endpoints are exposed as **POST** operations with JSON payloads.
+DataBridge Pro uses shared API handlers in `backend/api.ts`, served by the standalone Express service (`backend/server.ts`) and mounted by the Vite adapter (`testDbConnectionPlugin.ts`) during development. The backend explores MySQL schemas and manages asynchronous migration jobs. Connection discovery and job controls use **POST** with JSON payloads; job status, metrics, and audit exports use **GET**.
 
 ---
 
@@ -147,7 +147,7 @@ Retrieves foreign key constraints for a specific table.
 ---
 
 ### 5. Execute Mapped Transfer
-Executes the data transfer based on the provided mapping jobs.
+Creates a durable transfer job after a fresh server-side preflight.
 
 - **URL**: `/api/mapped-transfer`
 - **Method**: `POST`
@@ -180,33 +180,30 @@ Executes the data transfer based on the provided mapping jobs.
       }
     ],
     "batchSize": 500,
-    "onDuplicate": "error"
+    "onDuplicate": "error",
+    "allowBlockingFindings": false
   }
   ```
 - **Responses**:
-  - `200 OK`:
-    ```json
-    {
-      "ok": true,
-      "results": [
-        {
-          "sourceTable": "users",
-          "targetTable": "users",
-          "insertedRows": 1250,
-          "skippedRows": 0
-        }
-      ]
-    }
-    ```
-  - `400 Bad Request` (Duplicate Entry / Constraints Violation):
-    ```json
-    {
-      "ok": false,
-      "message": "Transfer failed on job 1 (users → users): Duplicate entry '1' for key 'PRIMARY'",
-      "failedJobIndex": 0,
-      "partialResults": []
-    }
-    ```
+  - `202 Accepted`: returns a job ID; poll `/api/migration-jobs/:id` for status.
+  - `409 Conflict`: blocking findings are returned for review. Retry with `allowBlockingFindings: true` only after explicitly approving the risks.
+
+### 6. Read-only Preflight
+Inspects source and target schema, mappings, uniqueness, and foreign-key ordering without transferring or changing data.
+
+- **URL**: `/api/preflight`
+- **Method**: `POST`
+- **Body**: Same `source`, `destination`, `jobs`, and optional `onDuplicate` fields as mapped transfer.
+- **Response**: a report with table evidence, estimates, and actionable findings categorized as `blocking`, `warning`, or `info`.
+- Database metadata row and size estimates are approximate. Unique-key conflict checks inspect at most 5,000 source rows per target unique index and report when checks are incomplete.
+
+Starting and resuming jobs repeats preflight on the server. An explicit override is required to proceed when blockers remain and is written to the audit log.
+
+### 7. Job Status and Controls
+Returns progress for server-owned jobs and supports pause, cancel, and resume operations.
+
+### 8. Observability
+Metrics and audit exports for server-owned migration jobs.
 
 ---
 

@@ -1,0 +1,10 @@
+.git
+.databridge-data
+node_modules
+build
+coverage
+dist
+.env
+.env.*
+!.env.example
+*.log

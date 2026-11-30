@@ -1,5 +1,7 @@
 export type Step = 'connection' | 'tables' | 'mapping' | 'transfer';
 
+export type DatabaseEngine = 'mysql' | 'mariadb' | 'postgresql' | 'sqlserver';
+
 /** How each target column gets its value for INSERT. */
 export type ColumnBinding =
   | { kind: 'source'; sourceColumn: string }
@@ -18,14 +20,6 @@ export type MappingPlan = {
 };
 
 export type QueuedMappingPlan = MappingPlan & { id: string };
-
-export interface ConnectionDetails {
-  host: string;
-  port: string;
-  user: string;
-  pass: string;
-  dbName: string;
-}
 
 /** Row from GET /api/list-tables (MySQL base tables in the selected database/schema). */
 export interface MysqlTableRow {
@@ -55,13 +49,43 @@ export interface MysqlColumnSchema {
   columnComment: string;
 }
 
-export interface TableItem {
+export interface PreflightFinding {
   id: string;
-  name: string;
-  size: string;
-  rows: string;
-  selected: boolean;
-  type?: string;
-  mappedTo?: string;
-  status?: 'auto' | 'manual' | 'locked';
+  severity: 'blocking' | 'warning' | 'info';
+  title: string;
+  detail: string;
+  remediation: string;
+  jobIndex?: number;
+  sourceTable?: string;
+  targetTable?: string;
+  column?: string;
+}
+
+export interface PreflightTableEvidence {
+  host: string;
+  database: string;
+  table: string;
+  exists: boolean;
+  estimatedRows: number | null;
+  estimatedBytes: number | null;
+  primaryKeyColumns: string[];
+}
+
+export interface PreflightReport {
+  generatedAt: string;
+  readOnly: true;
+  summary: {blocking: number; warning: number; info: number};
+  blockingFingerprint: string;
+  estimates: {
+    rows: number | null;
+    sourceBytes: number | null;
+    runtimeSeconds: number | null;
+    throughputRowsPerSecond: number | null;
+  };
+  jobs: Array<{
+    jobIndex: number;
+    source: PreflightTableEvidence;
+    target: PreflightTableEvidence;
+  }>;
+  findings: PreflightFinding[];
 }

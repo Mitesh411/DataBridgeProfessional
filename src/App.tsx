@@ -11,8 +11,6 @@ import {
   Columns,
   ArrowLeftRight,
   Plus,
-  Bell,
-  Settings,
   CheckCircle2,
   Info,
   Search,
@@ -37,6 +35,15 @@ import {
   MousePointer2,
   X,
 } from 'lucide-react';
+import {apiUrl} from './api';
+import {
+  diffSchemas,
+  loadApprovedMappings,
+  mappingLearningScope,
+  saveApprovedMapping,
+  suggestMappings,
+  type MappingSuggestion,
+} from './mappingIntelligence';
 import {
   Step,
   type ColumnBinding,
@@ -44,26 +51,13 @@ import {
   type MysqlForeignKeyRow,
   type MysqlTableRow,
   type MysqlColumnSchema,
+  type PreflightReport,
+  type DatabaseEngine,
   type QueuedMappingPlan,
 } from './types';
 
-const DATABASE_SOURCE_A = {
-  host: 'localhost',
-  port: '3306',
-  user: 'root',
-  password: '',
-  dbName: 'try_at_home',
-} as const;
-
-const DATABASE_DESTINATION_B = {
-  host: 'localhost',
-  port: '3306',
-  user: 'root',
-  password: '',
-  dbName: 'delibari_mapping_new_v2',
-} as const;
-
 type ConnectionFormState = {
+  engine: DatabaseEngine;
   host: string;
   port: string;
   user: string;
@@ -76,18 +70,20 @@ export default function App() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
 
   const [sourceA, setSourceA] = useState<ConnectionFormState>({
-    host: DATABASE_SOURCE_A.host,
-    port: DATABASE_SOURCE_A.port,
-    user: DATABASE_SOURCE_A.user,
-    password: DATABASE_SOURCE_A.password,
-    dbName: DATABASE_SOURCE_A.dbName,
+    engine: 'mysql',
+    host: '',
+    port: '3306',
+    user: '',
+    password: '',
+    dbName: '',
   });
   const [destB, setDestB] = useState<ConnectionFormState>({
-    host: DATABASE_DESTINATION_B.host,
-    port: DATABASE_DESTINATION_B.port,
-    user: DATABASE_DESTINATION_B.user,
-    password: DATABASE_DESTINATION_B.password,
-    dbName: DATABASE_DESTINATION_B.dbName,
+    engine: 'mysql',
+    host: '',
+    port: '3306',
+    user: '',
+    password: '',
+    dbName: '',
   });
 
   const [selectedSourceTables, setSelectedSourceTables] = useState<Set<string>>(() => new Set());
@@ -145,6 +141,16 @@ export default function App() {
     else if (currentStep === 'transfer') setCurrentStep('mapping');
   };
 
+  const startNewMigration = () => {
+    setCurrentStep('connection');
+    setSourceA({engine: 'mysql', host: '', port: '3306', user: '', password: '', dbName: ''});
+    setDestB({engine: 'mysql', host: '', port: '3306', user: '', password: '', dbName: ''});
+    setSelectedSourceTables(new Set());
+    setSelectedTargetTables(new Set());
+    setMappingSnapshot({sourceTable: '', targetTable: '', columnBindings: {}});
+    setMappingQueue([]);
+  };
+
   return (
     <div className="flex h-screen overflow-hidden bg-surface">
       {/* Sidebar */}
@@ -180,22 +186,17 @@ export default function App() {
         </nav>
 
         <div className="p-4 mt-auto space-y-4">
-          <button className="w-full primary-gradient text-white rounded-lg py-3 font-bold text-sm shadow-md hover:brightness-110 active:scale-95 transition-all flex items-center justify-center gap-2">
+          <button onClick={startNewMigration} className="w-full primary-gradient text-white rounded-lg py-3 font-bold text-sm shadow-md hover:brightness-110 active:scale-95 transition-all flex items-center justify-center gap-2">
             <Plus size={18} />
             {isSidebarOpen && "New Migration"}
           </button>
 
           <div className="flex items-center gap-3 p-2 bg-slate-100 rounded-xl">
-            <img
-              src="https://lh3.googleusercontent.com/aida-public/AB6AXuCaWpwyZmYd35O61biQbNaRuEdm_l6rCIBMOA204jAB98htKbqRrWXDKzqRL4eBX6opVcefFCP5ktPK2HlR0oBguQV0fp82HvU0Tu12oWDKzJwJP31frnFoG024Wg60whV0P3MwZ8vI_P44hdktX9bsmbGletVsDl5CwIy5fMlz0VQYTrxQwCvgDb6ea6TaJgNRc1XKY-lX7YZikrlhe0UqlV8HWvF592vGg5MN0uNbzXMOGkV1RhT54ISSvZ3aAimXn_ZfbKqG7zrE"
-              alt="User"
-              className="w-8 h-8 rounded-full bg-white shrink-0"
-              referrerPolicy="no-referrer"
-            />
+            <div className="w-8 h-8 rounded-full bg-white text-slate-600 flex items-center justify-center text-[10px] font-bold shrink-0">LO</div>
             {isSidebarOpen && (
               <div className="overflow-hidden">
-                <p className="text-xs font-bold text-slate-900 truncate">Alex Sterling</p>
-                <p className="text-[10px] text-slate-500 truncate">System Admin</p>
+                <p className="text-xs font-bold text-slate-900 truncate">Local workspace</p>
+                <p className="text-[10px] text-slate-500 truncate">Authentication disabled</p>
               </div>
             )}
           </div>
@@ -206,31 +207,13 @@ export default function App() {
       <div className="flex-1 flex flex-col min-w-0">
         {/* Header */}
         <header className="h-16 flex items-center justify-between px-8 border-b border-slate-200 custom-glass sticky top-0 z-10">
-          <div className="flex items-center gap-8">
-            <nav className="flex items-center gap-6 text-sm font-medium">
-              <a href="#" className="text-slate-600 hover:text-primary transition-colors">Dashboard</a>
-              <a href="#" className="text-primary border-b-2 border-primary pb-1">Projects</a>
-              <a href="#" className="text-slate-600 hover:text-primary transition-colors">Logs</a>
-            </nav>
-          </div>
+          <p className="text-sm font-bold text-slate-700">Migration workspace</p>
 
           <div className="flex items-center gap-6">
-            <div className="hidden md:flex items-center gap-2 bg-emerald-50 px-3 py-1.5 rounded-full border border-emerald-100">
-              <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></div>
-              <span className="text-[10px] font-bold text-emerald-700 uppercase tracking-wider">Status: Active</span>
+            <div className="hidden md:flex items-center gap-2 bg-amber-50 px-3 py-1.5 rounded-full border border-amber-200">
+              <span className="text-[10px] font-bold text-amber-800 uppercase tracking-wider">Local · no authentication</span>
             </div>
-            <div className="flex items-center gap-4 text-slate-500">
-              <button className="hover:text-primary transition-colors"><Bell size={20} /></button>
-              <button className="hover:text-primary transition-colors"><Settings size={20} /></button>
-              <div className="w-8 h-8 rounded-full overflow-hidden border border-slate-200">
-                <img
-                  src="https://lh3.googleusercontent.com/aida-public/AB6AXuBVc6EkL0YKzhw1svDLD91283yOawEUiEfMT6hVZnJcPDT5OArZY89wRhhkgiFBoQr4FqHSYbGaq8r35vhzelXdwB-yFmUy2z4eL7c6QDhylAhJNcAWS4u0P7_wUespBJQGDTJ0WwrX4jh_T34Fs2T3tEDHhOK5Obovp6YCIm-M17m9wgvHDMnitpJwsYYGjluGlR_DqKqdFHbmxcrp_h2UAg5_dtueY5GcVrgsN2J-yaRlDHYyabUj9H05fC-Jlf7PIn2XEtUvne_4"
-                  alt="Avatar"
-                  className="w-full h-full object-cover"
-                  referrerPolicy="no-referrer"
-                />
-              </div>
-            </div>
+            <div className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 flex items-center justify-center text-[10px] font-bold">DB</div>
           </div>
         </header>
 
@@ -354,10 +337,11 @@ type ConnectionTestState =
 async function fetchMysqlTableList(
   form: ConnectionFormState,
 ): Promise<{ ok: true; tables: MysqlTableRow[] } | { ok: false; message: string }> {
-  const res = await fetch('/api/list-tables', {
+  const res = await fetch(apiUrl('/api/list-tables'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
+        engine: form.engine,
       host: form.host.trim(),
       port: form.port,
       user: form.user,
@@ -382,10 +366,11 @@ async function fetchMysqlTableSchema(
 ): Promise<
   { ok: true; columns: MysqlColumnSchema[] } | { ok: false; message: string }
 > {
-  const res = await fetch('/api/table-schema', {
+  const res = await fetch(apiUrl('/api/table-schema'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
+      engine: form.engine,
       host: form.host.trim(),
       port: form.port,
       user: form.user,
@@ -411,10 +396,11 @@ async function fetchMysqlForeignKeys(
 ): Promise<
   { ok: true; foreignKeys: MysqlForeignKeyRow[] } | { ok: false; message: string }
 > {
-  const res = await fetch('/api/table-foreign-keys', {
+  const res = await fetch(apiUrl('/api/table-foreign-keys'), {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({
+      engine: form.engine,
       host: form.host.trim(),
       port: form.port,
       user: form.user,
@@ -432,62 +418,6 @@ async function fetchMysqlForeignKeys(
     return {ok: false, message: data.message ?? 'Failed to load foreign keys.'};
   }
   return {ok: true, foreignKeys: data.foreignKeys};
-}
-
-/** Ensures each job that has FKs to other target tables runs after a job that populates those tables. */
-async function validateTransferJobOrder(
-  destB: ConnectionFormState,
-  jobs: MappingPlan[],
-): Promise<{ ok: true } | { ok: false; message: string }> {
-  const fkCache = new Map<string, MysqlForeignKeyRow[]>();
-  for (let ji = 0; ji < jobs.length; ji++) {
-    const t = jobs[ji].targetTable;
-    let fks = fkCache.get(t);
-    if (fks === undefined) {
-      const r = await fetchMysqlForeignKeys(destB, t);
-      if (!r.ok) {
-        fkCache.set(t, []);
-        continue;
-      }
-      fks = r.foreignKeys;
-      fkCache.set(t, fks);
-    }
-    const childJob = jobs[ji];
-    const targetLower = t.toLowerCase();
-    for (const fk of fks) {
-      const ref = fk.referencedTable.toLowerCase();
-      // Same-table FK (e.g. users.parentId → users.id): one job fills the table; no separate "parent" job.
-      if (ref === targetLower) {
-        continue;
-      }
-      const parentJob = jobs.slice(0, ji).find((j) => j.targetTable.toLowerCase() === ref);
-      if (!parentJob) {
-        return {
-          ok: false,
-          message: `Job order (foreign key): target "${t}" column "${fk.columnName}" references "${fk.referencedTable}.${fk.referencedColumn}". Put a job that targets "${fk.referencedTable}" before job ${ji + 1}. Map "${fk.columnName}" from the same source row key as the parent (e.g. source id → FK column).`,
-        };
-      }
-
-      // If child FK is mapped from a source column, require parent referenced column to be populated from the SAME source column.
-      // This avoids mismatched auto-generated IDs (child points at a source id that doesn't exist on target).
-      const childBind = childJob.columnBindings[fk.columnName];
-      if (childBind?.kind === 'source') {
-        const parentBind = parentJob.columnBindings[fk.referencedColumn];
-        if (!parentBind || parentBind.kind !== 'source' || parentBind.sourceColumn !== childBind.sourceColumn) {
-          return {
-            ok: false,
-            message:
-              `Foreign key mapping mismatch: "${t}.${fk.columnName}" references "${fk.referencedTable}.${fk.referencedColumn}". ` +
-              `You mapped the child FK from source "${childBind.sourceColumn}", but the parent job does not map ` +
-              `"${fk.referencedColumn}" from that same source column. ` +
-              `To keep userId accurate, either (A) map target "${fk.referencedTable}.${fk.referencedColumn}" from the same source column ` +
-              `(preserve IDs), then map "${t}.${fk.columnName}" from that same source column; or (B) link via a stable unique key (e.g. email) — not enabled yet.`,
-          };
-        }
-      }
-    }
-  }
-  return {ok: true};
 }
 
 function formatSchemaDefault(value: string | null): string {
@@ -519,10 +449,11 @@ async function postMysqlConnectionTest(
   form: ConnectionFormState,
 ): Promise<{ ok: true; message: string } | { ok: false; message: string }> {
   try {
-    const res = await fetch('/api/test-db-connection', {
+    const res = await fetch(apiUrl('/api/test-db-connection'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        engine: form.engine,
         host: form.host.trim(),
         port: form.port,
         user: form.user,
@@ -546,33 +477,39 @@ async function postMysqlConnectionTest(
 type MappedTransferJobResult = {
   sourceTable: string;
   targetTable: string;
+  sourceRows: number;
   insertedRows: number;
   skippedRows?: number;
+  durationMs?: number;
 };
 
-async function postMappedTransfer(
+type MigrationJobStatus = {
+  id: string;
+  state: 'Draft' | 'Validating' | 'Ready' | 'Queued' | 'Running' | 'Paused' | 'Failed' | 'Completed' | 'Cancelled';
+  totalRows: number;
+  processedRows: number;
+  insertedRows: number;
+  skippedRows: number;
+  currentJobIndex: number;
+  pauseRequested: boolean;
+  cancelRequested: boolean;
+  error?: string;
+  results: MappedTransferJobResult[];
+};
+
+async function postPreflight(
   sourceA: ConnectionFormState,
   destB: ConnectionFormState,
   jobs: MappingPlan[],
-  opts?: { signal?: AbortSignal; onDuplicate?: 'error' | 'ignore' },
-): Promise<
-  | { ok: true; results: MappedTransferJobResult[] }
-  | {
-      ok: false;
-      message: string;
-      aborted?: boolean;
-      failedJobIndex?: number;
-      partialResults?: MappedTransferJobResult[];
-    }
-> {
-  const signal = opts?.signal;
-  const onDuplicate = opts?.onDuplicate === 'ignore' ? 'ignore' : 'error';
+  onDuplicate: 'error' | 'ignore',
+): Promise<{ok: true; report: PreflightReport} | {ok: false; message: string}> {
   try {
-    const res = await fetch('/api/mapped-transfer', {
+    const response = await fetch(apiUrl('/api/preflight'), {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
         source: {
+          engine: sourceA.engine,
           host: sourceA.host.trim(),
           port: sourceA.port,
           user: sourceA.user,
@@ -580,6 +517,60 @@ async function postMappedTransfer(
           database: sourceA.dbName.trim(),
         },
         destination: {
+          engine: destB.engine,
+          host: destB.host.trim(),
+          port: destB.port,
+          user: destB.user,
+          password: destB.password,
+          database: destB.dbName.trim(),
+        },
+        jobs,
+        onDuplicate,
+      }),
+    });
+    const data = (await response.json().catch(() => ({}))) as {
+      ok?: boolean;
+      message?: string;
+      report?: PreflightReport;
+    };
+    if (!response.ok || !data.ok || !data.report) {
+      return {ok: false, message: data.message ?? 'Preflight could not be completed.'};
+    }
+    return {ok: true, report: data.report};
+  } catch (error) {
+    return {ok: false, message: error instanceof Error ? error.message : 'Could not reach the preflight service.'};
+  }
+}
+
+async function postMappedTransfer(
+  sourceA: ConnectionFormState,
+  destB: ConnectionFormState,
+  jobs: MappingPlan[],
+  opts?: {
+    onDuplicate?: 'error' | 'ignore';
+    allowBlockingFindings?: boolean;
+    approvedBlockingFingerprint?: string;
+  },
+): Promise<
+  | { ok: true; jobId: string }
+  | { ok: false; message: string; preflight?: PreflightReport }
+> {
+  const onDuplicate = opts?.onDuplicate === 'ignore' ? 'ignore' : 'error';
+  try {
+    const res = await fetch(apiUrl('/api/mapped-transfer'), {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        source: {
+          engine: sourceA.engine,
+          host: sourceA.host.trim(),
+          port: sourceA.port,
+          user: sourceA.user,
+          password: sourceA.password,
+          database: sourceA.dbName.trim(),
+        },
+        destination: {
+          engine: destB.engine,
           host: destB.host.trim(),
           port: destB.port,
           user: destB.user,
@@ -594,36 +585,59 @@ async function postMappedTransfer(
         })),
         batchSize: 500,
         onDuplicate,
+        allowBlockingFindings: opts?.allowBlockingFindings === true,
+        approvedBlockingFingerprint: opts?.approvedBlockingFingerprint,
       }),
-      signal,
     });
     const data = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
       message?: string;
-      results?: MappedTransferJobResult[];
-      failedJobIndex?: number;
-      partialResults?: MappedTransferJobResult[];
+      jobId?: string;
+      preflight?: PreflightReport;
     };
     if (!res.ok || data.ok === false) {
-      return {
-        ok: false,
-        message: data.message ?? 'Transfer failed.',
-        failedJobIndex: data.failedJobIndex,
-        partialResults: data.partialResults,
-      };
+      return {ok: false, message: data.message ?? 'Transfer failed.', preflight: data.preflight};
     }
-    if (!Array.isArray(data.results)) {
-      return {ok: false, message: 'Invalid server response (missing results).'};
-    }
-    return {ok: true, results: data.results};
+    if (!data.jobId) return {ok: false, message: 'Invalid server response (missing job ID).'};
+    return {ok: true, jobId: data.jobId};
   } catch (e) {
-    if (e instanceof DOMException && e.name === 'AbortError') {
-      return {ok: false, message: 'Transfer was cancelled.'};
-    }
     return {
       ok: false,
       message: e instanceof Error ? e.message : 'Could not reach the transfer service.',
     };
+  }
+}
+
+async function postMigrationJobAction(
+  jobId: string,
+  action: 'pause' | 'cancel' | 'resume',
+  opts: {
+    onDuplicate?: 'error' | 'ignore';
+    allowBlockingFindings?: boolean;
+    approvedBlockingFingerprint?: string;
+  } = {},
+): Promise<{ok: true} | {ok: false; message: string; preflight?: PreflightReport}> {
+  try {
+    const response = await fetch(apiUrl(`/api/migration-jobs/${jobId}/${action}`), {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        onDuplicate: opts.onDuplicate ?? 'error',
+        allowBlockingFindings: opts.allowBlockingFindings === true,
+        approvedBlockingFingerprint: opts.approvedBlockingFingerprint,
+      }),
+    });
+    const data = (await response.json().catch(() => ({}))) as {
+      ok?: boolean;
+      message?: string;
+      preflight?: PreflightReport;
+    };
+    if (!response.ok || !data.ok) {
+      return {ok: false, message: data.message ?? `Could not ${action} migration job.`, preflight: data.preflight};
+    }
+    return {ok: true};
+  } catch (error) {
+    return {ok: false, message: error instanceof Error ? error.message : `Could not ${action} migration job.`};
   }
 }
 
@@ -687,6 +701,23 @@ function ConnectionStep({ sourceA, setSourceA, destB, setDestB }: ConnectionStep
           </div>
 
           <div className="space-y-5">
+            <div>
+              <label className="block text-xs font-bold text-slate-500 mb-1.5 uppercase tracking-tighter">Database Engine</label>
+              <select
+                value={sourceA.engine}
+                onChange={(e) => setSourceA((s) => ({
+                  ...s,
+                  engine: e.target.value as DatabaseEngine,
+                  port: e.target.value === 'postgresql' ? '5432' : e.target.value === 'sqlserver' ? '1433' : '3306',
+                }))}
+                className="w-full bg-slate-50 border-none rounded-lg text-sm px-4 py-3 focus:ring-2 focus:ring-primary/20"
+              >
+                <option value="mysql">MySQL</option>
+                <option value="mariadb">MariaDB</option>
+                <option value="postgresql">PostgreSQL</option>
+                <option value="sqlserver">SQL Server</option>
+              </select>
+            </div>
             <div className="grid grid-cols-4 gap-4">
               <div className="col-span-3">
                 <label className="block text-xs font-bold text-slate-500 mb-1.5 uppercase tracking-tighter">Host Address</label>
@@ -786,6 +817,23 @@ function ConnectionStep({ sourceA, setSourceA, destB, setDestB }: ConnectionStep
           </div>
 
           <div className="space-y-5">
+            <div>
+              <label className="block text-xs font-bold text-slate-500 mb-1.5 uppercase tracking-tighter">Database Engine</label>
+              <select
+                value={destB.engine}
+                onChange={(e) => setDestB((s) => ({
+                  ...s,
+                  engine: e.target.value as DatabaseEngine,
+                  port: e.target.value === 'postgresql' ? '5432' : e.target.value === 'sqlserver' ? '1433' : '3306',
+                }))}
+                className="w-full bg-slate-50 border-none rounded-lg text-sm px-4 py-3 focus:ring-2 focus:ring-primary/20"
+              >
+                <option value="mysql">MySQL</option>
+                <option value="mariadb">MariaDB</option>
+                <option value="postgresql">PostgreSQL</option>
+                <option value="sqlserver">SQL Server</option>
+              </select>
+            </div>
             <div className="grid grid-cols-4 gap-4">
               <div className="col-span-3">
                 <label className="block text-xs font-bold text-slate-500 mb-1.5 uppercase tracking-tighter">Host Address</label>
@@ -877,9 +925,9 @@ function ConnectionStep({ sourceA, setSourceA, destB, setDestB }: ConnectionStep
       <div className="bg-slate-100/50 p-6 rounded-xl flex gap-4 items-start border border-slate-200">
         <Info className="text-primary shrink-0 mt-0.5" size={20} />
         <div>
-          <p className="text-sm font-bold text-slate-900">Security Protocol Active</p>
+          <p className="text-sm font-bold text-slate-900">Connection security guidance</p>
           <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-            Ensure both databases are reachable from the DataBridge Pro cloud IP range (13.56.23.0/24) and that SSL/TLS 1.2+ is enabled on both instances for enterprise-grade encryption during transfer.
+            Run this local development service only on a trusted network. Use least-privilege database accounts and private network access. MySQL TLS is not configured by this middleware.
           </p>
         </div>
       </div>
@@ -1360,17 +1408,6 @@ function TableListingStep({
 
 const SOURCE_COLUMN_DRAG_TYPE = 'application/x-datbridge-source-column';
 
-function mappingMatchScore(s: MysqlColumnSchema, t: MysqlColumnSchema): number {
-  const a = s.columnType.toLowerCase();
-  const b = t.columnType.toLowerCase();
-  if (a === b) return 100;
-  if (s.dataType.toLowerCase() === t.dataType.toLowerCase()) return 85;
-  const baseA = a.split('(')[0];
-  const baseB = b.split('(')[0];
-  if (baseA === baseB) return 72;
-  return 0;
-}
-
 type MappingStepProps = {
   sourceA: ConnectionFormState;
   destB: ConnectionFormState;
@@ -1428,6 +1465,24 @@ function MappingStep({
   const [requireSourceNonEmpty, setRequireSourceNonEmpty] = useState<string>('');
   const [dragOverTarget, setDragOverTarget] = useState<string | null>(null);
   const [targetFks, setTargetFks] = useState<MysqlForeignKeyRow[]>([]);
+  const [mappingSuggestions, setMappingSuggestions] = useState<MappingSuggestion[]>([]);
+  const [acceptedSuggestions, setAcceptedSuggestions] = useState<Set<string>>(new Set());
+  const [rejectedSuggestions, setRejectedSuggestions] = useState<Set<string>>(new Set());
+  const [mappingLearningEnabled, setMappingLearningEnabled] = useState(false);
+  const learningScope = sourceTableName && targetTableName
+    ? mappingLearningScope(
+        sourceA.engine,
+        sourceA.dbName,
+        sourceTableName,
+        destB.engine,
+        destB.dbName,
+        targetTableName,
+      )
+    : null;
+  const approvedMappings = useMemo(
+    () => learningScope ? loadApprovedMappings(learningScope) : [],
+    [learningScope],
+  );
 
   useEffect(() => {
     if (!targetTableName) {
@@ -1445,12 +1500,33 @@ function MappingStep({
   }, [destB, targetTableName]);
 
   useEffect(() => {
+    if (srcCols.length === 0 || tgtCols.length === 0) {
+      setMappingSuggestions([]);
+      setAcceptedSuggestions(new Set());
+      setRejectedSuggestions(new Set());
+      setMappingLearningEnabled(false);
+      return;
+    }
+    setMappingSuggestions(suggestMappings(
+      srcCols,
+      tgtCols,
+      targetFks,
+      mappingLearningEnabled ? approvedMappings : [],
+    ));
+    setAcceptedSuggestions(new Set());
+    setRejectedSuggestions(new Set());
+  }, [approvedMappings, mappingLearningEnabled, srcCols, tgtCols, targetFks]);
+
+  useEffect(() => {
     if (!sourceTableName || !targetTableName) {
       setSrcCols([]);
       setTgtCols([]);
       setTargetBindings({});
       setFixedDraft({});
       setRequireSourceNonEmpty('');
+      setMappingSuggestions([]);
+      setAcceptedSuggestions(new Set());
+      setRejectedSuggestions(new Set());
       return;
     }
     let cancelled = false;
@@ -1478,6 +1554,7 @@ function MappingStep({
         setColsErr(null);
         setSrcCols(src.columns);
         setTgtCols(tgt.columns);
+        setMappingSuggestions(suggestMappings(src.columns, tgt.columns, targetFks));
       }
       setTargetBindings({});
       setFixedDraft({});
@@ -1503,38 +1580,83 @@ function MappingStep({
   }, [targetBindings]);
   const mappedCount = Object.keys(targetBindings).length;
   const unmappedTargetCount = tgtCols.length - mappedCount;
+  const schemaDiff = useMemo(
+    () => diffSchemas(srcCols, tgtCols),
+    [srcCols, tgtCols],
+  );
 
-  const autoSuggest = () => {
-    const used = new Set<string>();
-    const next: Record<string, ColumnBinding> = {};
-    for (const t of tgtCols) {
-      const exact = srcCols.find(
-        (s) =>
-          s.columnName.toLowerCase() === t.columnName.toLowerCase() && !used.has(s.columnName),
-      );
-      if (exact) {
-        next[t.columnName] = { kind: 'source', sourceColumn: exact.columnName };
-        used.add(exact.columnName);
-      }
+  const acceptSuggestion = (suggestion: MappingSuggestion) => {
+    setTargetBindings((bindings) => ({
+      ...bindings,
+      [suggestion.targetColumn]: {kind: 'source', sourceColumn: suggestion.sourceColumn},
+    }));
+    setAcceptedSuggestions((accepted) => new Set([...accepted, suggestion.targetColumn]));
+    setRejectedSuggestions((rejected) => {
+      const next = new Set(rejected);
+      next.delete(suggestion.targetColumn);
+      return next;
+    });
+    if (mappingLearningEnabled && learningScope) {
+      saveApprovedMapping(learningScope, suggestion);
     }
-    for (const t of tgtCols) {
-      if (next[t.columnName]) continue;
-      let best: MysqlColumnSchema | null = null;
-      let bestScore = 0;
-      for (const s of srcCols) {
-        if (used.has(s.columnName)) continue;
-        const sc = mappingMatchScore(s, t);
-        if (sc > bestScore) {
-          bestScore = sc;
-          best = s;
+  };
+
+  const rejectAllSuggestions = () => {
+    setTargetBindings((bindings) => {
+      const next = {...bindings};
+      for (const suggestion of mappingSuggestions) {
+        const binding = next[suggestion.targetColumn];
+        if (binding?.kind === 'source' && binding.sourceColumn === suggestion.sourceColumn) {
+          delete next[suggestion.targetColumn];
         }
       }
-      if (best && bestScore >= 70) {
-        next[t.columnName] = { kind: 'source', sourceColumn: best.columnName };
-        used.add(best.columnName);
+      return next;
+    });
+    setRejectedSuggestions(new Set(mappingSuggestions.map((suggestion) => suggestion.targetColumn)));
+  };
+
+  const rejectSuggestion = (suggestion: MappingSuggestion) => {
+    setTargetBindings((bindings) => {
+      const next = {...bindings};
+      const binding = next[suggestion.targetColumn];
+      if (binding?.kind === 'source' && binding.sourceColumn === suggestion.sourceColumn) {
+        delete next[suggestion.targetColumn];
+      }
+      return next;
+    });
+    setRejectedSuggestions((rejected) => new Set([...rejected, suggestion.targetColumn]));
+  };
+
+  const acceptAllSuggestions = () => {
+    setTargetBindings((bindings) => {
+      const next = {...bindings};
+      for (const suggestion of mappingSuggestions) {
+        if (rejectedSuggestions.has(suggestion.targetColumn)) continue;
+        next[suggestion.targetColumn] = {
+          kind: 'source',
+          sourceColumn: suggestion.sourceColumn,
+        };
+      }
+      return next;
+    });
+    setAcceptedSuggestions(
+      new Set(mappingSuggestions
+        .map((suggestion) => suggestion.targetColumn)
+        .filter((column) => !rejectedSuggestions.has(column))),
+    );
+    if (mappingLearningEnabled && learningScope) {
+      for (const suggestion of mappingSuggestions) {
+        if (!rejectedSuggestions.has(suggestion.targetColumn)) {
+          saveApprovedMapping(learningScope, suggestion);
+        }
       }
     }
-    setTargetBindings(next);
+  };
+
+  const autoSuggest = () => {
+    setMappingSuggestions(suggestMappings(srcCols, tgtCols, targetFks));
+    setAcceptedSuggestions(new Set());
+    setRejectedSuggestions(new Set());
   };
 
   const onDragStartSource = (e: React.DragEvent, columnName: string) => {
@@ -1829,6 +1951,125 @@ function MappingStep({
         <p className="text-sm text-red-700 bg-red-50 border border-red-100 rounded-lg px-4 py-3">{colsErr}</p>
       )}
 
+      {!colsLoading && srcCols.length > 0 && tgtCols.length > 0 && (
+        <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-4" aria-label="Schema diff and mapping suggestions">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Schema diff and mapping suggestions</h3>
+              <p className="text-xs text-slate-500 mt-1">
+                Deterministic analysis of names, types, comments, keys, and foreign keys. Operator approval is required.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={mappingLearningEnabled}
+                  onChange={(event) => setMappingLearningEnabled(event.target.checked)}
+                />
+                Learn approved mappings for this table pair
+              </label>
+              <button
+                type="button"
+                onClick={acceptAllSuggestions}
+                disabled={mappingSuggestions.length === 0}
+                className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-40"
+              >
+                Accept all
+              </button>
+              <button
+                type="button"
+                onClick={rejectAllSuggestions}
+                disabled={mappingSuggestions.length === 0}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              >
+                Reject all
+              </button>
+            </div>
+          </div>
+
+          {schemaDiff.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {schemaDiff.slice(0, 12).map((item) => (
+                <span
+                  key={`${item.status}-${item.columnName}`}
+                  className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${
+                    item.status === 'removed'
+                      ? 'bg-red-100 text-red-800'
+                      : item.status === 'added'
+                        ? 'bg-amber-100 text-amber-800'
+                        : 'bg-sky-100 text-sky-800'
+                  }`}
+                  title={item.changes.join(' · ')}
+                >
+                  {item.status}: {item.columnName}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {mappingSuggestions.length === 0 ? (
+            <p className="text-xs text-slate-500">No confident mappings were found. Drag source columns to target fields manually.</p>
+          ) : (
+            <ul className="grid gap-2 md:grid-cols-2">
+              {mappingSuggestions.map((suggestion) => {
+                const accepted = acceptedSuggestions.has(suggestion.targetColumn);
+                const rejected = rejectedSuggestions.has(suggestion.targetColumn);
+                return (
+                  <li
+                    key={suggestion.targetColumn}
+                    className={`rounded-lg border p-3 text-xs ${
+                      accepted
+                        ? 'border-emerald-200 bg-emerald-50/70'
+                        : rejected
+                          ? 'border-slate-200 bg-slate-50 opacity-70'
+                          : 'border-slate-200 bg-slate-50/60'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="font-mono font-bold text-slate-900">
+                        {suggestion.sourceColumn} <ArrowRight className="inline" size={12} /> {suggestion.targetColumn}
+                      </p>
+                      <span className="shrink-0 rounded-full bg-white px-2 py-0.5 font-bold text-primary">
+                        {suggestion.confidence}% confidence
+                      </span>
+                    </div>
+                    <p className="mt-2 text-slate-600">{suggestion.explanation.join(' · ')}</p>
+                    <p className={`mt-1 font-bold ${
+                      suggestion.conversionRisk === 'blocking'
+                        ? 'text-red-700'
+                        : suggestion.conversionRisk === 'review'
+                          ? 'text-amber-700'
+                          : 'text-emerald-700'
+                    }`}>
+                      Conversion risk: {suggestion.conversionRisk}
+                    </p>
+                    <div className="mt-3 flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => acceptSuggestion(suggestion)}
+                        disabled={accepted}
+                        className="rounded border border-emerald-300 px-2 py-1 font-bold text-emerald-700 disabled:opacity-50"
+                      >
+                        Accept
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => rejectSuggestion(suggestion)}
+                        disabled={rejected}
+                        className="rounded border border-slate-300 px-2 py-1 font-bold text-slate-600 disabled:opacity-50"
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      )}
+
       {targetFks.length > 0 && !colsLoading && targetTableName && (
         <div className="rounded-xl border border-sky-200 bg-sky-50/90 p-4 text-sm text-sky-950 space-y-2">
           <p className="font-bold flex items-center gap-2">
@@ -2118,14 +2359,24 @@ function TransferStep({
   selectedSourceTables,
   selectedTargetTables,
 }: TransferStepProps) {
-  type RunPhase = 'idle' | 'running' | 'completed' | 'aborted' | 'failed';
+  type RunPhase = 'idle' | 'running' | 'paused' | 'completed' | 'cancelled' | 'failed';
   const [phase, setPhase] = useState<RunPhase>('idle');
   const [progress, setProgress] = useState(0);
   const [logs, setLogs] = useState<string[]>([]);
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
   const [lastResults, setLastResults] = useState<MappedTransferJobResult[] | null>(null);
   const [skipDuplicateKeys, setSkipDuplicateKeys] = useState(false);
-  const abortRef = useRef<AbortController | null>(null);
+  const [jobId, setJobId] = useState<string | null>(() => window.localStorage.getItem('databridge-active-job'));
+  const [jobStatus, setJobStatus] = useState<MigrationJobStatus | null>(null);
+  const [controlPending, setControlPending] = useState(false);
+  const [pollVersion, setPollVersion] = useState(0);
+  const [preflightReport, setPreflightReport] = useState<PreflightReport | null>(null);
+  const [preflightScope, setPreflightScope] = useState<'plan' | 'saved-job'>('plan');
+  const [preflightFingerprint, setPreflightFingerprint] = useState<string | null>(null);
+  const [preflightPending, setPreflightPending] = useState(false);
+  const [preflightError, setPreflightError] = useState<string | null>(null);
+  const [approvedPreflightFingerprint, setApprovedPreflightFingerprint] = useState<string | null>(null);
+  const [approveSavedJobFindings, setApproveSavedJobFindings] = useState(false);
 
   const transferJobs = useMemo((): MappingPlan[] => {
     if (mappingQueue.length > 0) {
@@ -2144,23 +2395,109 @@ function TransferStep({
   );
 
   const canRun = transferJobs.length > 0;
+  const currentPreflightFingerprint = JSON.stringify({
+    source: {engine: sourceA.engine, host: sourceA.host, port: sourceA.port, user: sourceA.user, database: sourceA.dbName},
+    destination: {engine: destB.engine, host: destB.host, port: destB.port, user: destB.user, database: destB.dbName},
+    jobs: transferJobs,
+    onDuplicate: skipDuplicateKeys ? 'ignore' : 'error',
+  });
+  const planPreflightIsCurrent =
+    preflightScope === 'plan' &&
+    preflightReport !== null &&
+    preflightFingerprint === currentPreflightFingerprint;
+  const hasPlanBlockers = planPreflightIsCurrent && preflightReport.summary.blocking > 0;
+  const planBlockersApproved =
+    hasPlanBlockers &&
+    approvedPreflightFingerprint === preflightReport?.blockingFingerprint;
+
+  const runPreflight = useCallback(async () => {
+    if (!canRun || preflightPending) return;
+    setPreflightPending(true);
+    setPreflightError(null);
+    setPreflightReport(null);
+    setPreflightFingerprint(null);
+    setPreflightScope('plan');
+    setApprovedPreflightFingerprint(null);
+    const result = await postPreflight(sourceA, destB, transferJobs, skipDuplicateKeys ? 'ignore' : 'error');
+    setPreflightPending(false);
+    if (result.ok === false) {
+      setPreflightError(result.message);
+      return;
+    }
+    setPreflightReport(result.report);
+    setPreflightFingerprint(currentPreflightFingerprint);
+  }, [canRun, currentPreflightFingerprint, destB, preflightPending, skipDuplicateKeys, sourceA, transferJobs]);
 
   const appendLog = useCallback((level: string, msg: string) => {
     const t = new Date().toLocaleTimeString();
     setLogs((prev) => [...prev, `[${t}] ${level}: ${msg}`]);
   }, []);
 
+  useEffect(() => {
+    if (!jobId) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      try {
+        const response = await fetch(apiUrl(`/api/migration-jobs/${jobId}`));
+        const data = (await response.json().catch(() => ({}))) as {
+          ok?: boolean;
+          message?: string;
+          job?: MigrationJobStatus;
+        };
+        if (response.status === 404) {
+          window.localStorage.removeItem('databridge-active-job');
+          setJobId(null);
+          setJobStatus(null);
+          setPhase('idle');
+          setErrorDetail(data.message ?? 'The saved migration job no longer exists.');
+          return;
+        }
+        if (!response.ok || !data.ok || !data.job) {
+          throw new Error(data.message ?? 'Could not load migration job status.');
+        }
+        if (!active) return;
+        const status = data.job;
+        setJobStatus(status);
+        setProgress(status.totalRows > 0 ? Math.min(100, (status.processedRows / status.totalRows) * 100) : status.state === 'Completed' ? 100 : 0);
+        setLastResults(status.results);
+        if (status.state === 'Running' || status.state === 'Queued' || status.state === 'Validating' || status.state === 'Ready') {
+          setPhase('running');
+          timer = setTimeout(() => void poll(), 1000);
+        } else if (status.state === 'Paused') {
+          setPhase('paused');
+        } else if (status.state === 'Completed') {
+          setPhase('completed');
+        } else if (status.state === 'Cancelled') {
+          setPhase('cancelled');
+        } else if (status.state === 'Failed') {
+          setPhase('failed');
+          setErrorDetail(status.error ?? 'Migration job failed.');
+        }
+      } catch (error) {
+        if (!active) return;
+        setErrorDetail(error instanceof Error ? error.message : 'Could not load migration job status.');
+        timer = setTimeout(() => void poll(), 3000);
+      }
+    };
+    void poll();
+    return () => {
+      active = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [jobId, pollVersion]);
+
   const startMappedTransfer = useCallback(async () => {
     if (!canRun) return;
-    abortRef.current?.abort();
-    abortRef.current = new AbortController();
-    const signal = abortRef.current.signal;
-
+    if (!planPreflightIsCurrent || (hasPlanBlockers && !planBlockersApproved)) return;
+    setJobId(null);
+    window.localStorage.removeItem('databridge-active-job');
     setLogs([]);
-    setProgress(8);
-    setPhase('running');
+    setProgress(0);
+    setPhase('idle');
     setErrorDetail(null);
     setLastResults(null);
+    setJobStatus(null);
 
     appendLog(
       'INFO',
@@ -2179,70 +2516,96 @@ function TransferStep({
       );
     }
 
-    const orderCheck = await validateTransferJobOrder(destB, transferJobs);
-    if (orderCheck.ok === false) {
-      setProgress(0);
-      setPhase('failed');
-      setErrorDetail(orderCheck.message);
-      appendLog('ERROR', orderCheck.message);
-      return;
-    }
-
+    setControlPending(true);
     const out = await postMappedTransfer(sourceA, destB, transferJobs, {
-      signal,
       onDuplicate: skipDuplicateKeys ? 'ignore' : 'error',
+      allowBlockingFindings: planBlockersApproved,
+      approvedBlockingFingerprint: planBlockersApproved ? preflightReport?.blockingFingerprint : undefined,
     });
+    setControlPending(false);
 
     if (out.ok === false) {
-      if (out.aborted) {
-        setPhase('aborted');
-        setProgress(0);
-        appendLog('WARN', out.message);
-        return;
-      }
       setProgress(0);
-      setPhase('failed');
-      setErrorDetail(out.message);
-      appendLog('ERROR', out.message);
-      if (out.partialResults && out.partialResults.length > 0) {
-        appendLog(
-          'WARN',
-          `${out.partialResults.length} job(s) completed before failure; rows inserted: ${out.partialResults.map((r) => r.insertedRows).join(', ')}`,
-        );
+      if (out.preflight) {
+        setPhase('idle');
+        setPreflightReport(out.preflight);
+        setPreflightScope('plan');
+        setPreflightFingerprint(currentPreflightFingerprint);
+        setApprovedPreflightFingerprint(null);
+      } else {
+        setPhase('failed');
+        setErrorDetail(out.message);
       }
+      appendLog('ERROR', out.message);
       return;
     }
 
-    setLastResults(out.results);
-    setProgress(100);
-    setPhase('completed');
-    out.results.forEach((r, i) => {
-      const skipPart =
-        (r.skippedRows ?? 0) > 0 ? `, skipped ${(r.skippedRows ?? 0).toLocaleString()} duplicate key row(s)` : '';
-      appendLog(
-        'SUCCESS',
-        `Job ${i + 1} done: inserted ${r.insertedRows.toLocaleString()} row(s) into ${r.targetTable} from ${r.sourceTable}${skipPart}.`,
-      );
-    });
-  }, [appendLog, canRun, destB, skipDuplicateKeys, sourceA, transferJobs]);
+    setJobId(out.jobId);
+    setPhase('running');
+    window.localStorage.setItem('databridge-active-job', out.jobId);
+    appendLog('INFO', `Migration job ${out.jobId} queued on the server.`);
+  }, [
+    appendLog,
+    canRun,
+    currentPreflightFingerprint,
+    destB,
+    hasPlanBlockers,
+    planBlockersApproved,
+    planPreflightIsCurrent,
+    preflightReport,
+    skipDuplicateKeys,
+    sourceA,
+    transferJobs,
+  ]);
 
-  const abortTransfer = () => {
-    if (phase === 'running') {
-      abortRef.current?.abort();
-      appendLog('WARN', 'Cancelling transfer request…');
+  const controlJob = async (action: 'pause' | 'cancel' | 'resume', allowBlockingFindings = false) => {
+    if (!jobId) return;
+    setControlPending(true);
+    setPreflightError(null);
+    const result = await postMigrationJobAction(jobId, action, {
+      onDuplicate: skipDuplicateKeys ? 'ignore' : 'error',
+      allowBlockingFindings,
+      approvedBlockingFingerprint: allowBlockingFindings ? preflightReport?.blockingFingerprint : undefined,
+    });
+    setControlPending(false);
+    if ('message' in result) {
+      setErrorDetail(result.message);
+      if (result.preflight) {
+        setPreflightReport(result.preflight);
+        setPreflightScope('saved-job');
+        setPreflightFingerprint(null);
+        setApproveSavedJobFindings(false);
+        setPreflightError(result.message);
+      }
+      appendLog('ERROR', result.message);
+      return;
     }
+    if (action === 'resume') {
+      setErrorDetail(null);
+      setApproveSavedJobFindings(false);
+      setPhase('running');
+      setProgress(jobStatus && jobStatus.totalRows > 0 ? (jobStatus.processedRows / jobStatus.totalRows) * 100 : 0);
+    }
+    setPollVersion((version) => version + 1);
+    appendLog('INFO', `Server accepted ${action} for migration job ${jobId}.`);
   };
 
   const statusLabel =
     phase === 'idle'
       ? 'Ready'
       : phase === 'running'
-        ? 'Transferring…'
-        : phase === 'completed'
-          ? 'Completed'
-          : phase === 'failed'
-            ? 'Failed'
-            : 'Aborted';
+        ? jobStatus?.pauseRequested
+          ? 'Pausing…'
+          : jobStatus?.cancelRequested
+            ? 'Cancelling…'
+            : 'Transferring…'
+        : phase === 'paused'
+          ? 'Paused'
+          : phase === 'completed'
+            ? 'Completed'
+            : phase === 'failed'
+              ? 'Failed'
+              : 'Cancelled';
 
   return (
     <motion.div
@@ -2355,7 +2718,7 @@ function TransferStep({
                   <button
                     type="button"
                     aria-label="Move job up"
-                    disabled={phase === 'running' || idx === 0}
+                    disabled={phase === 'running' || controlPending || preflightPending || idx === 0}
                     onClick={() => onMoveQueueItem(q.id, -1)}
                     className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-30"
                   >
@@ -2364,7 +2727,7 @@ function TransferStep({
                   <button
                     type="button"
                     aria-label="Move job down"
-                    disabled={phase === 'running' || idx === mappingQueue.length - 1}
+                    disabled={phase === 'running' || controlPending || preflightPending || idx === mappingQueue.length - 1}
                     onClick={() => onMoveQueueItem(q.id, 1)}
                     className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-30"
                   >
@@ -2372,7 +2735,7 @@ function TransferStep({
                   </button>
                   <button
                     type="button"
-                    disabled={phase === 'running'}
+                    disabled={phase === 'running' || controlPending || preflightPending}
                     onClick={() => onRemoveFromQueue(q.id)}
                     className="text-[10px] font-bold uppercase text-red-600 hover:text-red-800 disabled:opacity-40 px-1"
                   >
@@ -2408,6 +2771,137 @@ function TransferStep({
         </p>
       </div>
 
+      {preflightError && <p role="alert" className="text-sm text-red-700">{preflightError}</p>}
+      {preflightReport && preflightScope === 'plan' && !planPreflightIsCurrent && (
+        <p className="text-xs text-amber-800">The plan or duplicate policy changed. Run preflight again before starting.</p>
+      )}
+
+      {preflightReport && (
+        <section
+          aria-labelledby="preflight-report-title"
+          className={`rounded-xl border p-5 space-y-4 ${
+            preflightReport.summary.blocking > 0
+              ? 'border-red-200 bg-red-50/70'
+              : preflightReport.summary.warning > 0
+                ? 'border-amber-200 bg-amber-50/70'
+                : 'border-emerald-200 bg-emerald-50/60'
+          }`}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 id="preflight-report-title" className="text-lg font-bold text-slate-900">
+                {preflightScope === 'saved-job' ? 'Saved job preflight' : 'Preflight report'}
+              </h3>
+              <p className="mt-1 text-xs text-slate-600">
+                Read-only review · {new Date(preflightReport.generatedAt).toLocaleString()}
+                {!preflightReport.readOnly && ' · Read-only status unavailable'}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2 text-xs font-bold">
+              <span className="rounded-full bg-red-100 px-3 py-1 text-red-800">{preflightReport.summary.blocking} blocking</span>
+              <span className="rounded-full bg-amber-100 px-3 py-1 text-amber-800">{preflightReport.summary.warning} warnings</span>
+              <span className="rounded-full bg-slate-200 px-3 py-1 text-slate-700">{preflightReport.summary.info} info</span>
+            </div>
+          </div>
+
+          <div className="grid gap-2 text-xs text-slate-700 sm:grid-cols-2 lg:grid-cols-4">
+            <p>Estimated rows: <strong>{formatRowEstimate(preflightReport.estimates.rows)}</strong></p>
+            <p>Estimated source size: <strong>{formatByteSize(preflightReport.estimates.sourceBytes)}</strong></p>
+            <p>
+              Estimated runtime:{' '}
+              <strong>
+                {preflightReport.estimates.runtimeSeconds === null
+                  ? 'Not available yet'
+                  : `${Math.ceil(preflightReport.estimates.runtimeSeconds).toLocaleString()} sec`}
+              </strong>
+            </p>
+            <p>
+              Historical throughput:{' '}
+              <strong>
+                {preflightReport.estimates.throughputRowsPerSecond === null
+                  ? 'No history'
+                  : `${preflightReport.estimates.throughputRowsPerSecond.toFixed(1)} rows/sec`}
+              </strong>
+            </p>
+          </div>
+
+          <div className="space-y-2">
+            <h4 className="text-xs font-bold uppercase tracking-wide text-slate-600">Source and target evidence</h4>
+            {preflightReport.jobs.map(({jobIndex, source, target}) => (
+              <div key={`${jobIndex}-${source.table}-${target.table}`} className="rounded-lg border border-slate-200/80 bg-white/80 p-3 text-xs">
+                <p className="font-bold text-slate-800">
+                  Job {jobIndex + 1}: {source.database}.{source.table} → {target.database}.{target.table}
+                </p>
+                <p className="mt-1 text-slate-600">
+                  Source {source.exists ? 'found' : 'missing'} · estimated {formatRowEstimate(source.estimatedRows)} rows ·{' '}
+                  {formatByteSize(source.estimatedBytes)} · primary key {source.primaryKeyColumns.join(', ') || 'missing'}
+                </p>
+                <p className="text-slate-600">
+                  Target {target.exists ? 'found' : 'missing'} · primary key {target.primaryKeyColumns.join(', ') || 'none'}
+                </p>
+              </div>
+            ))}
+          </div>
+
+          {preflightReport.findings.length === 0 ? (
+            <p className="text-sm font-semibold text-emerald-800">No schema or mapping findings were detected.</p>
+          ) : (
+            <ul className="space-y-2">
+              {preflightReport.findings.map((finding) => (
+                <li
+                  key={finding.id}
+                  className={`rounded-lg border bg-white/80 p-3 text-sm ${
+                    finding.severity === 'blocking'
+                      ? 'border-red-200'
+                      : finding.severity === 'warning'
+                        ? 'border-amber-200'
+                        : 'border-slate-200'
+                  }`}
+                >
+                  <p className="font-bold text-slate-900">
+                    {finding.severity === 'blocking' ? 'Blocking' : finding.severity === 'warning' ? 'Warning' : 'Info'}: {finding.title}
+                  </p>
+                  <p className="mt-1 text-slate-700">{finding.detail}</p>
+                  <p className="mt-1 text-xs text-slate-500">Suggested action: {finding.remediation}</p>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {preflightScope === 'plan' && planPreflightIsCurrent && preflightReport.summary.blocking > 0 && (
+            <label className="flex items-start gap-3 rounded-lg border border-red-300 bg-white p-3 text-sm text-red-900">
+              <input
+                type="checkbox"
+                className="mt-1 rounded border-red-300"
+                checked={approvedPreflightFingerprint === preflightReport.blockingFingerprint}
+                onChange={(event) => setApprovedPreflightFingerprint(event.target.checked ? preflightReport.blockingFingerprint : null)}
+                disabled={phase === 'running' || controlPending || preflightPending}
+              />
+              <span>
+                I reviewed the blocking findings and explicitly approve starting this transfer despite the reported risks.
+              </span>
+            </label>
+          )}
+          {preflightScope === 'saved-job' && preflightReport.summary.blocking > 0 && (
+            <label className="flex items-start gap-3 rounded-lg border border-red-300 bg-white p-3 text-sm text-red-900">
+              <input
+                type="checkbox"
+                className="mt-1 rounded border-red-300"
+                checked={approveSavedJobFindings}
+                onChange={(event) => setApproveSavedJobFindings(event.target.checked)}
+                disabled={controlPending}
+              />
+              <span>
+                I reviewed the blocking findings and explicitly approve resuming this saved job despite the reported risks.
+              </span>
+            </label>
+          )}
+          {preflightScope === 'saved-job' && preflightError && (
+            <p role="alert" className="text-sm text-red-800">{preflightError}</p>
+          )}
+        </section>
+      )}
+
       <div className="grid grid-cols-12 gap-6 lg:gap-8">
         <div className="col-span-12 lg:col-span-4 space-y-4">
           <div className="bg-slate-50 p-5 rounded-xl border border-slate-200">
@@ -2420,7 +2914,9 @@ function TransferStep({
           <div className="bg-slate-50 p-5 rounded-xl border border-slate-200">
             <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-1">Progress</p>
             <p className="text-4xl font-black text-slate-900 tabular-nums">{Math.round(progress)}%</p>
-            <p className="text-xs text-slate-500 mt-1">Pipeline fill for this run</p>
+            <p className="text-xs text-slate-500 mt-1">
+              {(jobStatus?.processedRows ?? 0).toLocaleString()} / {(jobStatus?.totalRows ?? 0).toLocaleString()} source rows
+            </p>
           </div>
           <div className="bg-white p-5 rounded-xl shadow-sm border border-slate-200 flex items-center justify-between gap-3">
             <div>
@@ -2430,7 +2926,7 @@ function TransferStep({
                     ? 'text-emerald-600'
                     : phase === 'failed'
                       ? 'text-red-600'
-                      : phase === 'aborted'
+                      : phase === 'cancelled' || phase === 'paused'
                         ? 'text-amber-700'
                         : phase === 'running'
                           ? 'text-primary'
@@ -2447,7 +2943,7 @@ function TransferStep({
                 <CheckCircle2 className="text-emerald-500" size={22} />
               ) : phase === 'failed' ? (
                 <XCircle className="text-red-500" size={22} />
-              ) : phase === 'aborted' ? (
+              ) : phase === 'paused' || phase === 'cancelled' ? (
                 <Pause className="text-amber-600" size={22} />
               ) : (
                 <Activity className="text-slate-400" size={22} />
@@ -2472,18 +2968,57 @@ function TransferStep({
             </span>
           </label>
 
+          {!jobId || (phase !== 'paused' && phase !== 'failed') ? (
+            <button
+              type="button"
+              onClick={() => void runPreflight()}
+              disabled={!canRun || preflightPending || phase === 'running' || controlPending}
+              className="w-full rounded-xl border border-primary/30 bg-white py-2.5 text-sm font-bold text-primary hover:bg-primary/5 disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              {preflightPending ? 'Preflight running…' : 'Run read-only preflight'}
+            </button>
+          ) : null}
           <button
             type="button"
-            onClick={() => void startMappedTransfer()}
-            disabled={!canRun || phase === 'running'}
+            onClick={() => void (
+              jobId && (phase === 'paused' || phase === 'failed')
+                ? controlJob('resume', approveSavedJobFindings)
+                : startMappedTransfer()
+            )}
+            disabled={
+              (!canRun && !(jobId && (phase === 'paused' || phase === 'failed'))) ||
+              phase === 'running' ||
+              controlPending ||
+              preflightPending ||
+              Boolean(jobId && !jobStatus) ||
+              (!(jobId && (phase === 'paused' || phase === 'failed')) &&
+                (!planPreflightIsCurrent || (hasPlanBlockers && !planBlockersApproved))) ||
+              (preflightScope === 'saved-job' &&
+                preflightReport?.summary.blocking !== undefined &&
+                preflightReport.summary.blocking > 0 &&
+                !approveSavedJobFindings)
+            }
             className="w-full primary-gradient text-white font-bold py-3 rounded-xl shadow-md hover:brightness-110 disabled:opacity-40 disabled:cursor-not-allowed transition-all text-sm"
           >
-            {phase === 'running'
+            {controlPending && phase !== 'running'
+              ? 'Validating and queueing…'
+              : phase === 'running'
               ? 'Transfer running…'
-              : phase === 'completed' || phase === 'failed' || phase === 'aborted'
+              : jobId && !jobStatus
+                ? 'Loading saved job…'
+              : phase === 'paused' || phase === 'failed'
+                ? preflightScope === 'saved-job' && preflightReport?.summary.blocking && !approveSavedJobFindings
+                  ? 'Review preflight findings to resume'
+                  : 'Resume saved job'
+                : phase === 'completed' || phase === 'cancelled'
                 ? 'Run transfer again'
                 : 'Start mapped data transfer'}
           </button>
+          {jobId && (
+            <a className="block text-center text-xs text-primary underline" href={apiUrl('/api/audit-export')} target="_blank" rel="noreferrer">
+              Export audit events
+            </a>
+          )}
           {phase === 'idle' && canRun && (
             <p className="text-[11px] text-slate-500 text-center">
               Runs against the Vite dev server API (MySQL INSERT batches). Errors from the database appear in the log and
@@ -2506,18 +3041,19 @@ function TransferStep({
               <div className="flex gap-2 shrink-0">
                 <button
                   type="button"
-                  disabled={phase !== 'running'}
+                  onClick={() => void controlJob('pause')}
+                  disabled={phase !== 'running' || Boolean(jobStatus?.pauseRequested) || controlPending}
                   className="bg-slate-100 text-slate-800 font-bold py-2 px-4 rounded-lg hover:bg-slate-200 transition-all text-xs flex items-center gap-2 disabled:opacity-40"
                 >
-                  <Pause size={14} /> Pause
+                  <Pause size={14} /> {jobStatus?.pauseRequested ? 'Pausing…' : 'Pause'}
                 </button>
                 <button
                   type="button"
-                  onClick={abortTransfer}
-                  disabled={phase !== 'running'}
+                  onClick={() => void controlJob('cancel')}
+                  disabled={(phase !== 'running' && phase !== 'paused') || Boolean(jobStatus?.cancelRequested) || controlPending}
                   className="bg-red-600 text-white font-bold py-2 px-4 rounded-lg hover:brightness-110 transition-all text-xs flex items-center gap-2 shadow-md disabled:opacity-40"
                 >
-                  <XCircle size={14} /> Abort
+                  <XCircle size={14} /> {jobStatus?.cancelRequested ? 'Cancelling…' : 'Cancel'}
                 </button>
               </div>
             </div>
@@ -2528,6 +3064,10 @@ function TransferStep({
                 <span className="text-primary text-sm normal-case">{Math.round(progress)}% completed</span>
                 <span>100%</span>
               </div>
+              <p className="text-xs text-slate-500 mb-2">
+                Inserted {(jobStatus?.insertedRows ?? 0).toLocaleString()} · skipped {(jobStatus?.skippedRows ?? 0).toLocaleString()}
+                {jobStatus ? ` · job ${jobStatus.currentJobIndex + 1} of ${transferJobs.length}` : ''}
+              </p>
               <div className="h-6 w-full bg-slate-100 rounded-full overflow-hidden p-1 shadow-inner">
                 <motion.div
                   className={`h-full rounded-full shadow-[0_0_15px_rgba(16,185,129,0.35)] ${phase === 'failed' ? 'bg-red-500' : 'bg-emerald-500'}`}
@@ -2637,8 +3177,7 @@ function TransferStep({
               <Activity className="text-primary/80 mb-2" size={22} />
               <h4 className="text-sm font-bold text-slate-900">Next steps</h4>
               <p className="text-xs text-slate-500 mt-1">
-                Production builds need the same <code className="bg-white px-1 rounded">POST /api/mapped-transfer</code>{' '}
-                handler on your server, or another backend that performs the same batched INSERT logic.
+                Production requires an authenticated backend with durable shared job storage, encrypted secret management, and the job status/control endpoints documented in the API reference.
               </p>
             </div>
           </div>

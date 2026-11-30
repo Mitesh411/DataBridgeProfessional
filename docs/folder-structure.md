@@ -8,10 +8,15 @@ This document provides a breakdown of the DataBridge Pro repository and the purp
 .
 ├── docs/                   # Project documentation (Markdown)
 ├── src/                    # Frontend source code
+├── backend/                # Standalone API, database helpers, and health endpoints
 ├── .env.example            # Template for environment variables
+├── Dockerfile              # Production frontend/backend container
+├── compose.yaml            # Local container deployment with persistent job data
 ├── index.html              # Entry point for the Vite application
 ├── package.json            # Project dependencies and scripts
-├── testDbConnectionPlugin.ts # Vite plugin for backend API simulation
+├── migrationJobStore.ts    # Durable job/audit persistence and encryption
+├── testDbConnectionPlugin.ts # Vite development adapter for the shared API
+├── tsconfig.server.json    # Standalone backend build configuration
 ├── tsconfig.json           # TypeScript configuration
 └── vite.config.ts          # Vite build and server configuration
 ```
@@ -31,6 +36,7 @@ src/
 ### Key Source Files
 
 - **`App.tsx`**: The heart of the application. It manages the multi-step state, handles API interactions, and renders the specific step components (`ConnectionStep`, `TableListingStep`, `MappingStep`, `TransferStep`).
+- **`api.ts`**: Builds API URLs using the optional `VITE_API_BASE_URL`.
 - **`types.ts`**: Centralized location for all shared types, ensuring type safety across the frontend and when interacting with the API plugin.
 - **`index.css`**: Contains custom Tailwind utilities and global styles, including the "glassmorphism" effects used in the UI.
 
@@ -48,5 +54,8 @@ Contains modular documentation files for developers and operators.
 ## ⚙️ Configuration Files
 
 - **`vite.config.ts`**: Configures the development server, aliases (`@`), and integrates the custom API plugin.
-- **`testDbConnectionPlugin.ts`**: Implements the backend logic using Vite's `configureServer` hook. It handles MySQL connections and data transfer batches.
-- **`package.json`**: Lists essential dependencies like `react`, `framer-motion`, `lucide-react`, and `mysql2`.
+- **`backend/server.ts`**: Standalone Express application, health probes, CORS allowlist, and static SPA hosting.
+- **`backend/api.ts`**: Shared HTTP API routes used by Vite and the standalone server.
+- **`backend/database.ts`**: MySQL connection and identifier safety helpers.
+- **`testDbConnectionPlugin.ts`**: Thin Vite adapter for the shared API.
+- **`package.json`**: Separates backend runtime dependencies from frontend/build dependencies.

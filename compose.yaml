@@ -1,0 +1,18 @@
+services:
+  databridge:
+    build: .
+    restart: unless-stopped
+    environment:
+      DATABRIDGE_JOB_ENCRYPTION_KEY: ${DATABRIDGE_JOB_ENCRYPTION_KEY:?Set DATABRIDGE_JOB_ENCRYPTION_KEY in the environment}
+      DATABRIDGE_DATA_DIR: /app/.databridge-data
+      HOST: 0.0.0.0
+      PORT: 3001
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+    ports:
+      - "127.0.0.1:3001:3001"
+    volumes:
+      - databridge-data:/app/.databridge-data
+    init: true
+
+volumes:
+  databridge-data:

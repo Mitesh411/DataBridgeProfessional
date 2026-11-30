@@ -1,21 +1,25 @@
 # API Reference
 
-This document describes the API endpoints provided by the DataBridge Pro backend proxy (implemented in `testDbConnectionPlugin.ts`). All requests should be sent as `POST` with a JSON body.
+This document describes the API endpoints implemented in `backend/api.ts`. They are hosted by the standalone Express service (`backend/server.ts`) and mounted by Vite during development (`testDbConnectionPlugin.ts`). Database discovery and job creation use JSON `POST` requests; job status, metrics, and audit exports use `GET`.
+
+The machine-readable OpenAPI 3.1 contract is [openapi.yaml](openapi.yaml). Keep it synchronized with the implemented routes, payloads, and response codes.
 
 ## 📡 Base URL
 
-During development, the API is available at:
-`http://localhost:3000/api`
+During development, the API is available at `http://localhost:3000/api` through Vite. The standalone service defaults to `http://127.0.0.1:3001/api`. Set `VITE_API_BASE_URL` at frontend build time to use a separately hosted API; configure its exact origin in backend `CORS_ORIGINS`.
+
+Health endpoints are available outside the `/api` prefix: `GET /health/live` and `GET /health/ready`.
 
 ---
 
-## 🔐 Authentication & Connections
+## 🔐 Connections
 
-All endpoints require the database connection details in the request body to establish a connection on-the-fly.
+Database discovery endpoints receive connection details in the request body. Credentials are encrypted before being saved with a migration job and are not returned by the job APIs.
 
 ### Common Connection Object
 ```json
 {
+  "engine": "mysql" | "mariadb" | "postgresql" | "sqlserver",
   "host": "localhost",
   "port": 3306,
   "user": "root",
@@ -23,6 +27,7 @@ All endpoints require the database connection details in the request body to est
   "database": "my_db"
 }
 ```
+Engine-specific default ports are MySQL/MariaDB `3306`, PostgreSQL `5432`, and SQL Server `1433`. PostgreSQL and SQL Server support connection testing plus table, column, and foreign-key discovery. Transfer execution remains limited to MySQL/MariaDB until engine-specific bulk transfer/preflight adapters are complete.
 
 ---
 
@@ -109,7 +114,7 @@ Retrieves foreign key constraints for a specific table.
     ```
 
 ### 5. Mapped Transfer
-Executes the data transfer based on the provided mapping jobs.
+Creates a persistent server-side migration job after a fresh server-side preflight. The HTTP request returns immediately; poll the job endpoint for actual row progress.
 
 - **URL**: `/mapped-transfer`
 - **Method**: `POST`
@@ -130,31 +135,56 @@ Executes the data transfer based on the provided mapping jobs.
       }
     ],
     "batchSize": 500,
-    "onDuplicate": "error" | "ignore"
+    "onDuplicate": "error" | "ignore",
+    "allowBlockingFindings": false,
+    "approvedBlockingFingerprint": ""
   }
   ```
 - **Response**:
-  - `200 OK`:
+  - `202 Accepted`:
     ```json
     {
       "ok": true,
-      "results": [
-        {
-          "sourceTable": "src_users",
-          "targetTable": "tgt_users",
-          "insertedRows": 1250,
-          "skippedRows": 0
-        }
-      ]
+      "jobId": "uuid",
+      "state": "Queued"
     }
     ```
-  - `400 Bad Request`: Returns partial results and the index of the failed job.
+  - `409 Conflict`: preflight found blocking findings. The response includes a `preflight` report; retry only after reviewing and explicitly setting `allowBlockingFindings` to `true` and echoing that report's `blockingFingerprint` as `approvedBlockingFingerprint`. The server rejects stale approvals if the blocker set changes.
+  - `503 Service Unavailable`: `DATABRIDGE_JOB_ENCRYPTION_KEY` is missing or invalid.
+
+### 6. Read-only Preflight
+Checks the proposed source/target mappings and constraints without inserting, updating, or deleting data.
+
+- **URL**: `/preflight`
+- **Method**: `POST`
+- **Payload**: `source`, `destination`, `jobs`, and optional `onDuplicate` using the same shapes as Mapped Transfer.
+- **Response**: `{ "ok": true, "report": { "generatedAt", "readOnly": true, "blockingFingerprint", "summary", "estimates", "jobs", "findings" } }`.
+- Findings have `blocking`, `warning`, or `info` severity, evidence references, and a suggested remediation. The report includes table existence, approximate source row/size estimates, primary keys, column/type/nullability/default differences, unique-key conflicts, and foreign-key ordering/cycle checks.
+- Unique-key reads are bounded to 5,000 source rows per target unique index; when the scan cannot be conclusive it reports a blocking finding instead of claiming the plan is clear. Table row counts and sizes are estimates from MySQL metadata.
+- Runtime estimates use completed transfer throughput and are unavailable until there is run history.
+
+The UI requires a fresh preflight before starting. The server repeats validation when creating or resuming a job; blocking findings require explicit approval. Approved overrides are recorded in the audit log.
+
+### 7. Job Status and Controls
+
+- **Status**: `GET /migration-jobs/:id` returns state, row counts, checkpoint summary, failures, and completed table results. Credentials, mapping literals, and raw keyset cursor values are not returned.
+- **List**: `GET /migration-jobs` returns persisted job summaries without connection credentials or mapping configuration.
+- **Pause, cancel, resume**: `POST /migration-jobs/:id/pause`, `/cancel`, and `/resume`. Controls take effect after the current database batch. Resume accepts `{ "onDuplicate": "error" | "ignore", "allowBlockingFindings": false, "approvedBlockingFingerprint": "" }`; blockers returned by server-side preflight require an explicit, current-report approval before resume.
+- States: Draft, Validating, Ready, Queued, Running, Paused, Failed, Completed, Cancelled.
+- The source table must have a primary key; the service orders and checkpoints by primary-key keyset.
+
+### 8. Observability
+
+- **Metrics**: `GET /metrics` returns Prometheus text-format job counts, row counters, failures, throughput, and durations.
+- **Audit export**: `GET /audit-export` returns a downloadable JSON document of durable configuration and run events. Events exclude credentials and row values.
+
+The standalone service and Vite plugin expose the same API paths and response shapes. The service is not safe for public access until authentication/authorization and credential transport/security roadmap work is complete; CORS is not an access-control boundary.
 
 ---
 
 ## ⚠️ Error Handling
 
-Errors are returned with a `400` status code and a JSON body containing a descriptive `message`. Common errors include:
+Validation and database errors return a JSON body containing a descriptive `message`; job execution errors are reflected in the persisted job's `Failed` state and `error` field. Common errors include:
 - `ER_ACCESS_DENIED_ERROR`: Invalid credentials.
 - `ER_BAD_DB_ERROR`: Database does not exist.
 - `ER_NO_SUCH_TABLE`: Table not found during schema retrieval or transfer.

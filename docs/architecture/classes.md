@@ -1,6 +1,6 @@
 # Object-Oriented Class Design
 
-While DataBridge Pro is a single-page React frontend integrated with a Node-based Vite plugin middleware, its logical structure maps perfectly to an object-oriented paradigm. This document translates the frontend components, state models, data objects, and backend handlers into cohesive classes to model their attributes, operational methods, and relationships.
+While DataBridge Pro is a React SPA backed by a standalone Express API (also mounted as Vite middleware during development), its logical structure maps to an object-oriented paradigm. This document translates the frontend components, state models, data objects, and backend handlers into cohesive classes to model their attributes, operational methods, and relationships.
 
 ## 📊 Class Diagram
 
