@@ -16,8 +16,8 @@ Use this document as the default operating guide for implementation, debugging, 
 - Vite configuration: `vite.config.ts`
 - Standalone backend: `backend/server.ts`
 - Shared HTTP API routes: `backend/api.ts`
-- MySQL connection and identifier utilities: `backend/database.ts`
-- Database engine types and default ports: `backend/database.ts`, `src/types.ts`
+- Database connections, identifier utilities, and engine default ports: `backend/database.ts`
+- Database engine and API metadata types: `migrationJobStore.ts`, `src/types.ts`
 - Vite development adapter: `testDbConnectionPlugin.ts`
 - Durable job and audit store: `migrationJobStore.ts`
 - Project documentation: `docs/`
@@ -38,9 +38,9 @@ src/main.tsx
   -> backend/server.ts (or Vite -> testDbConnectionPlugin.ts)
   -> backend/api.ts
   -> backend/database.ts
-  -> persisted migration jobs / audit events
-  -> mysql2/promise, pg, or mssql
-  -> source and destination supported database engines
+  -> mysql2/promise for MySQL/MariaDB transfer
+  -> pg and mssql for PostgreSQL and SQL Server discovery
+  -> persisted migration jobs, checkpoints, and audit events
 ```
 
 The four migration steps are:
@@ -90,7 +90,7 @@ Update this file for shared frontend types. Distinguish between:
 - UI state types
 - API response types
 - Mapping and binding types
-- MySQL metadata types
+- Database metadata types
 
 Keep domain types aligned with the middleware payload and response shapes.
 
@@ -104,7 +104,7 @@ Shared HTTP/API boundary for the standalone backend and Vite development middlew
 
 ### `backend/preflight.ts`
 
-Read-only schema, mapping, key-conflict, and dependency checks shared by the preflight endpoint and the server-side job-start/resume gate. Approval is bound to the returned blocker fingerprint and audited.
+Read-only MySQL/MariaDB schema, mapping, key-conflict, and dependency checks shared by the preflight endpoint and the server-side job-start/resume gate. Approval is bound to the returned blocker fingerprint and audited.
 
 ### `src/mappingIntelligence.ts`
 
@@ -112,7 +112,7 @@ Deterministic schema diffing and mapping suggestions. It uses names, type famili
 
 ### `backend/database.ts`
 
-Owns MySQL connection setup/cleanup and safe identifier quoting helpers.
+Owns engine-specific connection setup/cleanup, default ports, and identifier quoting helpers. PostgreSQL and SQL Server are currently supported for connection and metadata discovery only; transfer preflight and execution remain MySQL/MariaDB-only.
 
 ### `testDbConnectionPlugin.ts`
 
@@ -121,11 +121,11 @@ Thin Vite adapter that mounts the shared `backend/api.ts` handlers in developmen
 Rules:
 
 - Validate every request body before opening a connection.
-- Require a supported `engine`: `mysql`, `mariadb`, `postgresql`, or `sqlserver`.
+- Accept `mysql`, `mariadb`, `postgresql`, or `sqlserver`; an omitted engine defaults to `mysql`.
 - Use dialect-specific identifier quoting and parameter syntax.
-- Fail unsupported cross-engine transfer execution explicitly with `501`.
+- Return `501` when preflight or transfer execution is requested for PostgreSQL or SQL Server.
 - Return JSON consistently.
-- Quote MySQL identifiers safely.
+- Validate and quote identifiers for the active database dialect.
 - Never concatenate unchecked table or column names into SQL.
 - Close connections in `finally` blocks.
 - Persist job failure details and completed table results when a batch fails.
@@ -164,6 +164,8 @@ Existing endpoints:
 - `POST /api/migration-jobs/:id/pause`, `/cancel`, and `/resume`
 - `GET /api/metrics`
 - `GET /api/audit-export`
+
+The standalone Express server also exposes `GET /health/live` and `GET /health/ready` outside the `/api` prefix.
 
 For API changes:
 
@@ -241,10 +243,10 @@ Security requirements:
 - Do not log database credential objects.
 - Parameterize SQL values.
 - Validate table and column identifiers.
-- Use strict MySQL identifier validation.
+- Use strict engine-specific identifier validation.
 - Prefer least-privilege database users.
 - Validate and bound batch sizes and transfer payloads.
-- Treat MySQL metadata and error text as untrusted display input.
+- Treat database metadata and error text as untrusted display input.
 
 For production changes, do not assume Vite middleware is a production backend. Update or add a standalone service and deployment configuration instead.
 

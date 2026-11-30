@@ -1,61 +1,59 @@
-# Folder Structure
+# Repository Structure
 
-This document provides a breakdown of the DataBridge Pro repository and the purpose of each directory and key file.
-
-## 📁 Root Directory
+This guide describes the main source, documentation, test, and deployment files in the current repository.
 
 ```text
 .
-├── docs/                   # Project documentation (Markdown)
-├── src/                    # Frontend source code
-├── backend/                # Standalone API, database helpers, and health endpoints
-├── .env.example            # Template for environment variables
-├── Dockerfile              # Production frontend/backend container
-├── compose.yaml            # Local container deployment with persistent job data
-├── index.html              # Entry point for the Vite application
-├── package.json            # Project dependencies and scripts
-├── migrationJobStore.ts    # Durable job/audit persistence and encryption
-├── testDbConnectionPlugin.ts # Vite development adapter for the shared API
-├── tsconfig.server.json    # Standalone backend build configuration
-├── tsconfig.json           # TypeScript configuration
-└── vite.config.ts          # Vite build and server configuration
+|-- src/
+|   |-- App.tsx
+|   |-- api.ts
+|   |-- mappingIntelligence.ts
+|   |-- types.ts
+|   |-- main.tsx
+|   `-- index.css
+|-- backend/
+|   |-- api.ts
+|   |-- database.ts
+|   |-- preflight.ts
+|   |-- server.ts
+|   `-- *.test.ts
+|-- docs/
+|   |-- architecture/
+|   |-- openapi.yaml
+|   |-- api-reference.md
+|   `-- guides and reference documents
+|-- migrationJobStore.ts
+|-- migrationJobStore.test.ts
+|-- testDbConnectionPlugin.ts
+|-- vite.config.ts
+|-- tsconfig.json
+|-- tsconfig.server.json
+|-- Dockerfile
+|-- compose.yaml
+|-- .env.example
+`-- package.json
 ```
 
-## 📁 `src/` Directory
+## Application code
 
-The `src/` directory contains the React application logic and UI components.
+- `src/App.tsx` contains the four-step React wizard, UI state, and feature components.
+- `src/api.ts` builds same-origin or configured API URLs.
+- `src/mappingIntelligence.ts` contains deterministic schema diffs, mapping suggestions, and opt-in browser-local saved suggestions.
+- `src/types.ts` contains frontend API, workflow, database metadata, and mapping types.
+- `backend/api.ts` implements the shared HTTP API routes.
+- `backend/database.ts` owns engine-specific connection lifecycle, default ports, and identifier handling.
+- `backend/preflight.ts` performs read-only MySQL/MariaDB migration-plan checks.
+- `backend/server.ts` provides the standalone Express server, health probes, CORS allowlist, and built SPA hosting.
+- `testDbConnectionPlugin.ts` mounts the shared API in Vite development and preview.
+- `migrationJobStore.ts` persists job records and audit events in a single-process JSON store; saved configuration and checkpoint cursor values are encrypted.
 
-```text
-src/
-├── App.tsx                 # Main application component and wizard logic
-├── index.css               # Global styles and Tailwind CSS directives
-├── main.tsx                # React application entry point
-└── types.ts                # TypeScript interfaces and type definitions
-```
+## Tests and documentation
 
-### Key Source Files
+- `migrationJobStore.test.ts` and `backend/*.test.ts` cover persistence, server behavior, preflight, and database helpers.
+- `src/mappingIntelligence.test.ts` covers deterministic mapping logic.
+- `docs/openapi.yaml` is the machine-readable API contract.
+- `docs/architecture/` contains architecture, API, persistence, and component references.
+- `ProductRoadmap.md` tracks delivered foundations and remaining roadmap work.
+- `AGENTS.md` documents repository conventions and validation requirements.
 
-- **`App.tsx`**: The heart of the application. It manages the multi-step state, handles API interactions, and renders the specific step components (`ConnectionStep`, `TableListingStep`, `MappingStep`, `TransferStep`).
-- **`api.ts`**: Builds API URLs using the optional `VITE_API_BASE_URL`.
-- **`types.ts`**: Centralized location for all shared types, ensuring type safety across the frontend and when interacting with the API plugin.
-- **`index.css`**: Contains custom Tailwind utilities and global styles, including the "glassmorphism" effects used in the UI.
-
-## 📁 `docs/` Directory
-
-Contains modular documentation files for developers and operators.
-
-- **`README.md`**: High-level overview and quick start.
-- **`architecture.md`**: System design and diagrams.
-- **`folder-structure.md`**: This file.
-- **`development-guide.md`**: Detailed setup and workflow instructions.
-- **`operations.md`**: Deployment and configuration.
-- **`api-reference.md`**: API endpoint specifications.
-
-## ⚙️ Configuration Files
-
-- **`vite.config.ts`**: Configures the development server, aliases (`@`), and integrates the custom API plugin.
-- **`backend/server.ts`**: Standalone Express application, health probes, CORS allowlist, and static SPA hosting.
-- **`backend/api.ts`**: Shared HTTP API routes used by Vite and the standalone server.
-- **`backend/database.ts`**: MySQL connection and identifier safety helpers.
-- **`testDbConnectionPlugin.ts`**: Thin Vite adapter for the shared API.
-- **`package.json`**: Separates backend runtime dependencies from frontend/build dependencies.
+PostgreSQL and SQL Server are currently supported for connection and metadata discovery only; transfer preflight and execution support MySQL/MariaDB.

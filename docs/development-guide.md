@@ -1,96 +1,83 @@
 # Development Guide
 
-This guide provides detailed instructions for setting up the development environment, understanding the tech stack, and working with the codebase.
+## Requirements
 
-## 🛠 Tech Stack
+- Node.js 18 or newer
+- npm 9 or newer
+- MySQL or MariaDB instances for transfer testing
 
-- **Frontend**: React 19, TypeScript
-- **Build Tool**: Vite
-- **Styling**: Tailwind CSS
-- **Animation**: Framer Motion
-- **Icons**: Lucide React
-- **Database Driver**: `mysql2/promise` (Node.js)
+PostgreSQL and SQL Server are supported for connection and metadata discovery only; transfer preflight and execution currently require MySQL/MariaDB.
 
-## 🚀 Environment Setup
+## Setup
 
-### 1. Installation
+From the repository root:
 
-Install all project dependencies:
-
-```bash
+```powershell
 npm install
+Copy-Item .env.example .env.local
+node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 ```
 
-### 2. Configuration
+Set the generated 64-character hexadecimal string as `DATABRIDGE_JOB_ENCRYPTION_KEY` in `.env.local`. Keep the key stable across restarts if existing jobs must remain decryptable. Never commit `.env.local` or share the key.
 
-DataBridge Pro uses environment variables for configuration. Create a `.env.local` file:
+## Run locally
 
-```bash
-cp .env.example .env.local
-```
+Start Vite, including the shared API middleware:
 
-| Variable | Description |
-| --- | --- |
-| `DATABRIDGE_JOB_ENCRYPTION_KEY` | Required. 32-byte hexadecimal key for encrypting saved job credentials. Keep it stable and secret. |
-| `DATABRIDGE_DATA_DIR` | Optional. Directory for durable job checkpoints and audit events. Defaults to `.databridge-data`. |
-| `HOST` / `PORT` | Standalone server bind address. Defaults to `127.0.0.1:3001`. |
-| `CORS_ORIGINS` | Exact comma-separated browser origins for a separate frontend; wildcard origins are not accepted. |
-| `VITE_API_BASE_URL` | Optional frontend build-time API base URL; leave empty for same-origin requests. |
-
-### 3. Running the App
-
-Start the development server:
-
-```bash
+```powershell
 npm run dev
 ```
 
-The server runs on `http://localhost:3000` by default.
+The app is available at `http://localhost:3000`.
 
-## 📜 Available Scripts
+To run the standalone API in watch mode:
 
-- `npm run dev`: Starts the Vite development server with HMR and API plugin.
-- `npm run dev:backend`: Starts the standalone API in watch mode.
-- `npm run build`: Builds the SPA and compiles the standalone backend.
-- `npm run build:frontend` / `npm run build:backend`: Build each component separately.
-- `npm start`: Starts the compiled standalone service outside Vite.
-- `npm run preview`: Previews the production build locally.
-- `npm run lint`: Runs TypeScript type checking (`tsc --noEmit`).
-- `npm run clean`: Removes the `dist/` folder.
-
-## 🏗 Development Workflow
-
-### Working with the API
-
-The API implementation is in `backend/api.ts`; database connection and identifier helpers are in `backend/database.ts`; the durable job and credential store is `migrationJobStore.ts`. The Vite adapter in `testDbConnectionPlugin.ts` mounts the shared API middleware for local development and preview.
-
-- **Modifying Endpoints**: Edit `backend/api.ts`; both runtime modes use these same routes.
-- **Frontend Integration**: Use `apiUrl()` in `src/api.ts` for fetches so `VITE_API_BASE_URL` works consistently.
-- **Standalone backend**: Set the encryption key in `.env.local`, then run `npm run dev:backend` or `npm run build && npm start`.
-
-Transfers run as server-owned jobs instead of holding a browser request open. The plugin persists each committed batch checkpoint and progress state, then allows pause, cancel, and resume at batch boundaries. The persistent JSON store is single-process only; do not run multiple server instances against it. The standalone API still has no user authentication or MySQL TLS; do not expose it publicly before those controls are implemented.
-
-Before starting or resuming a transfer, the UI and backend run a read-only preflight. It checks tables, mapped columns, type/nullability/default risks, source primary keys, target unique conflicts, and foreign-key order/cycles. Estimates use MySQL table metadata and completed-run throughput; row/size estimates may be approximate, and unique-key checks are bounded to 5,000 source rows per target unique index. Blocking findings prevent job creation/resume unless an operator explicitly approves the risk; overrides are written to the audit log.
-
-The Mapping step generates a deterministic source/target schema diff and ranked source-column suggestions. Confidence includes normalized-name, type-family, comment, primary-key, and foreign-key evidence. Every suggestion exposes a conversion risk and requires accept/reject operator action; bulk acceptance and rejection are available. Operators may opt in to remembering approved mappings only for the exact source/target engine, database, and table pair. Saved mappings remain suggestions and must pass normal preflight validation; the implementation does not use AI models.
-
-### Adding New Components
-
-- Place shared UI components in a new `src/components` directory (if expanding the project).
-- Use Tailwind CSS for styling to maintain consistency with the existing enterprise design system.
-- Ensure all new props and state variables are properly typed in `types.ts`.
-
-## 🧪 Testing
-
-### Manual Verification
-1. Open the **Database Connection** step.
-2. Enter valid MySQL credentials.
-3. Verify that the "Test Connection" button returns a success message.
-4. Proceed through the wizard to ensure table listing and mapping work as expected.
-
-### Type Checking
-Always run the lint script before committing changes to catch potential type mismatches:
-
-```bash
-npm run lint
+```powershell
+npm run dev:backend
 ```
+
+The standalone backend defaults to `http://127.0.0.1:3001`. It requires `DATABRIDGE_JOB_ENCRYPTION_KEY`.
+
+## Scripts
+
+| Command | Purpose |
+|---|---|
+| `npm run dev` | Run Vite and its API adapter on port 3000 |
+| `npm run dev:backend` | Run the standalone API with watch mode |
+| `npm run lint` | Type-check the project with `tsc --noEmit` |
+| `npm test` | Run the Node test suite through `tsx` |
+| `npm run build` | Build the frontend and compile the standalone backend |
+| `npm run build:frontend` | Build the Vite SPA |
+| `npm run build:backend` | Compile the backend TypeScript |
+| `npm start` | Serve the built SPA and API from the standalone backend |
+| `npm run preview` | Preview the frontend production build with Vite |
+| `npm run clean` | Remove the frontend `dist` output |
+
+## Project boundaries
+
+- `src/App.tsx` owns the four-step UI and its fetch helpers.
+- `src/mappingIntelligence.ts` contains deterministic schema diffing and mapping suggestions. Approved suggestions are stored in browser local storage only when the operator opts in for the exact source/target table scope.
+- `backend/api.ts` implements the shared HTTP routes.
+- `backend/server.ts` hosts those routes in the standalone Express server and exposes health probes.
+- `testDbConnectionPlugin.ts` mounts the shared routes in Vite development/preview.
+- `backend/preflight.ts` performs read-only MySQL/MariaDB plan checks. Job start and resume repeat preflight and require current-fingerprint approval for known blockers.
+- `migrationJobStore.ts` persists job records and audit events in a single-process JSON store; saved job configuration and checkpoint cursor values are encrypted.
+- `docs/openapi.yaml` is the machine-readable API contract. Keep it aligned with route behavior and update [the API reference](api-reference.md) when endpoints change.
+
+## Testing guidance
+
+The configured tests cover job persistence, standalone health/CORS behavior, preflight logic, database helpers, and deterministic mapping intelligence. Database-backed integration tests and browser end-to-end tests are not configured.
+
+For code changes, run the focused test(s) and the project checks:
+
+```powershell
+npm run lint
+npm test
+npm run build
+```
+
+Use disposable database instances for manual discovery and transfer testing. Never place real credentials or database values in test fixtures.
+
+## Security boundary
+
+The API currently has no authentication or authorization. Database credentials are sent from the browser to the configured API in JSON request bodies. CORS is not authentication; keep the API on a trusted network until authentication, authorization, managed credential handling, and database TLS are implemented.

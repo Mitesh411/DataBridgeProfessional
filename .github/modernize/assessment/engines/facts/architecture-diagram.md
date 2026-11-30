@@ -23,7 +23,7 @@ flowchart TD
         HealthRoutes["Standalone health routes"]
     end
     subgraph DataLayer["Persistence and database layer"]
-        JobStore[("Encrypted JSON job and audit store")]
+        JobStore[("JSON jobs and audit store")]
         MysqlSource[("MySQL or MariaDB source")]
         MysqlTarget[("MySQL or MariaDB target")]
         PostgresDb[("PostgreSQL discovery")]
@@ -70,7 +70,7 @@ flowchart TD
 
 ### Data Storage & External Services
 
-The standalone backend persists migration jobs, encrypted connection and mapping configuration, checkpoints, and audit events as JSON under `.databridge-data` or `DATABRIDGE_DATA_DIR`. MySQL and MariaDB are supported for read-only preflight and batched transfer execution. PostgreSQL and SQL Server currently support connection and metadata discovery only. Accepted mapping suggestions are optionally stored in browser local storage, scoped to the exact source and target engine, database, and table pair. No external API or message broker is required.
+The standalone backend persists migration jobs, audit events, checkpoints, and encrypted connection/mapping configuration as JSON under `.databridge-data` or `DATABRIDGE_DATA_DIR`; keyset cursor values are encrypted separately. MySQL and MariaDB are supported for read-only preflight and batched transfer execution. PostgreSQL and SQL Server currently support connection and metadata discovery only. Accepted mapping suggestions are optionally stored in browser local storage, scoped to the exact source and target engine, database, and table pair. No external API or message broker is required.
 
 ### Key Architectural Decisions
 
@@ -146,6 +146,6 @@ flowchart LR
 | Preflight service | Application services | Validation service | Checks mappings and constraints without changing database data |
 | Job queue and transfer worker | Application services | Background execution | Processes MySQL and MariaDB batches and applies pause, cancel, and resume |
 | Database connection adapters | Data access | Database integration | Opens and closes supported engine connections and performs discovery or transfer queries |
-| Job, checkpoint, and audit store | Infrastructure | JSON persistence | Stores encrypted job configuration, progress checkpoints, and audit events |
+| Job, checkpoint, and audit store | Infrastructure | JSON persistence | Stores job records, audit events, and encrypted configuration and cursor values |
 | Metrics and audit handlers | Infrastructure | HTTP handlers | Exposes Prometheus metrics and the downloadable audit export |
 | Standalone health probes | Infrastructure | HTTP handlers | Exposes process liveness and job-store readiness |

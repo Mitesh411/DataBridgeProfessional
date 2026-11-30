@@ -2,7 +2,7 @@
 
 ## 1. Product Vision
 
-Make database migration safer, faster, and more accessible for engineering and operations teams. DataBridge Professional should evolve from a guided MySQL migration utility into a governed, observable migration platform that supports repeatable planning, verified execution, recovery, and auditability.
+Make database migration safer, faster, and more accessible for engineering and operations teams. DataBridge Professional should evolve from a guided MySQL/MariaDB migration utility into a governed, observable migration platform that supports repeatable planning, verified execution, recovery, and auditability.
 
 ### North Star
 
@@ -15,7 +15,7 @@ Enable teams to complete a verified data migration with less manual SQL, lower o
 - Detect migration drift before and after transfer.
 - Give operators clear control over retries, pauses, and failures.
 - Provide enterprise-grade security and audit evidence.
-- Expand DataBridge from MySQL-only assistance to a multi-database migration platform.
+- Expand from MySQL/MariaDB transfer execution to a multi-engine migration platform.
 
 ## 2. Current Product Assessment
 
@@ -63,9 +63,9 @@ Enable teams to complete a verified data migration with less manual SQL, lower o
    - Oracle, Snowflake, and other warehouse targets remain unsupported.
 
 6. **AI is not currently implemented**
-   - Gemini dependencies and environment documentation exist.
-   - Runtime code does not currently consume AI capabilities.
-   - The roadmap should introduce AI only after deterministic mapping and validation foundations are reliable.
+   - Unused Gemini dependencies and environment references were removed in roadmap item 0.1.
+   - Runtime code does not consume AI capabilities.
+   - The current mapping assistant is deterministic; any future AI feature should remain advisory and follow the existing validation and operator-approval gates.
 
 ## 3. Strategic Priorities
 
@@ -75,9 +75,9 @@ Enable teams to complete a verified data migration with less manual SQL, lower o
 | P0 | Migration reliability and verification | Data correctness and resumability are the core product promise |
 | P0 | Automated quality gates | Correctness must be demonstrable before and after transfer |
 | P1 | Persistent project and run management | Users need repeatable migrations and audit-ready history |
-| P1 | AI-assisted mapping | AI can reduce setup effort after deterministic schema analysis exists |
+| P1 | Optional AI-assisted mapping | AI may reduce setup effort after deterministic schema analysis exists |
 | P1 | Enterprise integration | SSO, RBAC, secrets, webhooks, and observability enable teams |
-| P2 | Multi-database support | Broader platform coverage expands the addressable market |
+| P2 | Multi-database transfer execution | Broader engine support expands the addressable market |
 | P2 | Advanced collaboration | Teams need shared plans, review, approvals, and environments |
 
 ## 4. Recommended Delivery Roadmap
@@ -101,16 +101,14 @@ Enable teams to complete a verified data migration with less manual SQL, lower o
 
 ### 0.2 Establish Test Baseline
 
-- Add Vitest and React Testing Library.
-- Add unit tests for mapping types, foreign-key ordering, payload validation, and identifier validation.
-- Add integration tests for API success and error responses using disposable MySQL containers.
-- Add end-to-end tests for the four-step workflow.
-- Add test jobs to CI for lint, tests, build, and dependency audit.
+- Node's test runner and `tsx` cover job persistence, API health/CORS behavior, preflight, database helpers, and mapping intelligence.
+- Add focused frontend component tests, disposable-database integration coverage, and browser end-to-end coverage.
+- Add automated CI checks for type checking, tests, builds, and dependency auditing.
 
 **Exit criteria**
 
-- Critical mapping and transfer behavior is covered.
-- Pull requests cannot merge with failing core checks.
+- Critical behavior has focused unit coverage; real database and browser workflows remain unverified automatically.
+- Add CI enforcement for the configured type-check, test, and build commands.
 - A local and CI test procedure is documented.
 
 ### ~~0.3 Introduce a Production Backend~~
@@ -390,39 +388,15 @@ Remaining work:
 - Mean time to detect and recover
 - API and browser error rates
 
-## 7. Recommended Initial Delivery Backlog
+## 7. Current Delivery Backlog
 
-### Sprint 1-2
+This backlog is a current gap list; foundational items already delivered in Phases 0-2 are tracked as completed above.
 
-1. Add Vitest and React Testing Library.
-2. Add MySQL integration test fixtures.
-3. Add foreign-key, payload, identifier, and mapping unit tests.
-4. Add CI workflow for lint, test, and build.
-5. Remove confirmed dead Gemini and unused type scaffolding.
-
-### Sprint 3-4
-
-1. Split Vite middleware into backend modules.
-2. Add health endpoints and request validation.
-3. Add structured logging and API error envelopes.
-4. Implement OIDC-ready authentication boundaries.
-5. Add credential reference abstraction.
-
-### Sprint 5-6
-
-1. Persist projects and migration runs.
-2. Implement server-owned job states.
-3. Add real checkpoints and resumable execution.
-4. Implement pause and cancellation semantics.
-5. Replace simulated progress with row and job counts.
-
-### Sprint 7-8
-
-1. Add preflight diff checks.
-2. Add dry-run mode.
-3. Add mapping compatibility checks.
-4. Add post-transfer reconciliation.
-5. Produce shareable migration run reports.
+1. Complete test-baseline coverage with disposable-database integration tests, browser tests, and CI enforcement.
+2. Add authentication, authorization, managed credential references, and verified database TLS before public deployment.
+3. Implement post-transfer reconciliation and downloadable run-level verification results.
+4. Replace or evolve single-process JSON persistence before multi-instance operation.
+5. Complete PostgreSQL and SQL Server transfer/preflight adapters before claiming multi-engine execution.
 
 ## 8. Key Risks and Mitigations
 
@@ -430,26 +404,27 @@ Remaining work:
 |---|---|---|
 | Direct database credentials handled by a web service | Credential compromise and misuse | Move credentials to secrets management and require scoped database users |
 | AI suggestions are incorrect | Invalid mappings or data loss | Deterministic validation, confidence evidence, human approval, and no autonomous writes |
-| Non-resumable transfers | Long runs and retry inconsistency | Persistent runs, checkpoints, stable pagination, and idempotency |
-| Simulated progress hides real failure | Poor operator trust | Report actual job, table, batch, and row progress |
-| Multi-database complexity | Broken assumptions from MySQL-specific logic | Start with dialect-specific adapters and shared migration contracts |
+| Checkpoint and target commit are separate writes | A process failure can cause a batch to be replayed on resume | Require review after a crash and improve idempotency/reconciliation |
+| Multi-database complexity | MySQL-specific assumptions can break other engines | Complete dialect-specific transfer adapters and engine tests |
 | Monolithic frontend state | Slow delivery and regression risk | Extract components and introduce domain-level state management |
-| No automated test coverage | Unknown regressions and unsafe releases | Add baseline unit, integration, and end-to-end tests |
+| Database and browser integration coverage is incomplete | Regressions may escape unit tests | Add disposable-database integration and end-to-end tests |
 | Credential data in logs or requests | Security breach | Schema-level redaction, secret references, TLS, and audit review |
 
 ## 9. Architecture Evolution
 
-The target architecture should move from:
+The current architecture is:
 
 ```text
-React SPA -> Vite Middleware -> MySQL Connections
+React SPA -> Vite adapter or standalone Express API
+  -> shared API routes -> preflight and job worker
+  -> MySQL/MariaDB transfer and single-process JSON job store
 ```
 
-to:
+Future production architecture should add:
 
 ```text
 React SPA
-  -> Authenticated API Gateway
+  -> Authenticated API boundary
   -> Migration Orchestrator
   -> Project and Run Store
   -> Validation Engine
@@ -463,20 +438,15 @@ This separation enables authentication, resumable jobs, database isolation, obse
 
 ## 10. Recommended MVP for a Secure Production Release
 
-The first production-worthy release should include:
+Public production exposure remains blocked until at least these gaps are addressed:
 
 - OIDC/SSO authentication
 - Role-based project access
 - External credential references
-- A standalone backend
-- Persistent migration plans and runs
-- Server-side pause/cancel/retry
-- Real batch progress
-- Dry-run and preflight validation
-- Foreign-key and duplicate-key protection
+- Verified database TLS and credential transport controls
+- Project-level authorization and request protections
 - Post-transfer reconciliation
-- Audit logs
-- Unit, integration, and end-to-end test coverage
-- Container deployment documentation
+- Multi-instance-safe persistent job storage, if horizontal scaling is required
+- Integration and end-to-end test coverage for production database workflows
 
-AI mapping should remain optional and secondary until the deterministic migration workflow reaches this level of reliability.
+The standalone backend, server-owned jobs, preflight, audit events, metrics, and container documentation already exist. AI mapping remains optional and secondary to deterministic validation and operator approval.

@@ -1,18 +1,18 @@
 # Operations Guide
 
-This document covers deployment, configuration, and production considerations for DataBridge Pro.
+This guide covers deployment, configuration, and operational limits for DataBridge Professional.
 
 ## 🚀 Deployment
 
-### Production Build
+### Build
 
-To create a production-ready bundle, run:
+Build the browser assets and compile the standalone backend:
 
 ```bash
 npm run build
 ```
 
-This will generate an optimized `dist/` directory containing the static assets.
+The frontend assets are written to `dist/`; the compiled backend is written under `build/server/`. The standalone service serves the SPA and API from one origin.
 
 ### Standalone Backend
 
@@ -33,7 +33,7 @@ docker compose up --build
 
 Set `DATABRIDGE_JOB_ENCRYPTION_KEY` in the environment before starting. The Compose service binds to loopback port 3001 and stores job data in a named volume. Put it behind a TLS reverse proxy for browser access.
 
-**Security gate:** the API has no authentication/authorization and forwards database credentials from the browser. It also does not configure TLS to MySQL. Keep it on a trusted private network until roadmap items 1.1 and 1.2 are implemented. CORS is not authentication.
+**Security gate:** the API has no authentication/authorization and receives database credentials from the browser. The application does not configure verified TLS for database connections. Keep it on a trusted private network until authentication, authorization, managed credential handling, and database TLS are implemented. CORS is not authentication.
 
 ## ⚙️ Configuration Options
 
@@ -50,9 +50,9 @@ Set these variables for the standalone backend and local Vite development:
 | `CORS_ORIGINS` | No | empty | Comma-separated exact allowed origins for a separate browser frontend; wildcards are not supported. |
 | `VITE_API_BASE_URL` | No | same origin | Frontend build-time API base URL for a separately hosted backend. |
 
-### Transfer Batch Size
+### Transfer batch size
 
-The batch size for data transfers is currently set by the frontend and capped by the API layer.
+The frontend currently submits batches of 500 rows; the API applies a default of 500 and caps the configured size at 2,000 rows.
 
 - **Default**: 500 rows
 - **Maximum**: 2000 rows (capped by the API)
@@ -83,35 +83,31 @@ The JSON store is a single-process implementation. It does not provide multi-ins
 - PostgreSQL uses `pg` for connection testing and public-schema table, column, and foreign-key discovery.
 - SQL Server uses `mssql`/Tedious for connection testing and table, column, and foreign-key discovery.
 - PostgreSQL and SQL Server are not yet enabled for mapped transfer execution or engine-specific preflight. The API returns `501 Not Implemented` instead of constructing unsupported SQL.
-- SQL Server TLS and PostgreSQL SSL options are deployment configuration; add explicit certificate verification and authentication modes before production use.
+- The application does not expose verified TLS/SSL configuration for any database driver. SQL Server currently connects with encryption disabled and certificate trust enabled; do not send database traffic over an untrusted network.
 
 ## Container
 
 The root `Dockerfile` builds the frontend and compiled backend, then starts the Node.js service as an unprivileged user. `compose.yaml` publishes only to loopback and persists the job directory in a named volume. The runtime image contains production dependencies only.
 
-## 🔄 CI/CD Pipeline
+## CI/CD
 
-A recommended CI/CD workflow should include:
+No CI workflow is currently configured in the repository. A future pipeline should include:
 
-1. **Linting**: Run `npm run lint` to ensure type safety.
-2. **Build**: Run `npm run build` to verify the build process.
-3. **Deployment**: Upload the `dist/` directory to your hosting provider.
+1. Install the lockfile dependencies with `npm ci`.
+2. Run `npm run lint`, `npm test`, and `npm run build`.
+3. Deploy the standalone service with its built frontend and persistent job storage.
 
-Example GitHub Actions step:
+Example CI commands:
 
-```yaml
-- name: Install dependencies
-  run: npm install
-
-- name: Run type check
-  run: npm run lint
-
-- name: Build project
-  run: npm run build
+```powershell
+npm ci
+npm run lint
+npm test
+npm run build
 ```
 
 ## 🛡 Security and Maintenance
 
 - **Database Access**: Ensure the production environment where the API is hosted has network access (whitelisted IPs) to both the source and target databases.
-- **SSL/TLS**: Always use SSL/TLS connections for database traffic, especially when migrating data across public networks.
+- **Database transport**: The application does not configure verified database TLS. Keep database traffic on a trusted private network until driver-level certificate verification is implemented.
 - **Logs**: Monitor structured backend events for transfer failures, batch outcomes, and connection timeouts.

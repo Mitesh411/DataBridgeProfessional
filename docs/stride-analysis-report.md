@@ -1,9 +1,24 @@
-# STRIDE Threat Analysis Report: DataBridge Pro
+# Security Posture Notes
 
-This analysis aims to evaluate the security posture of DataBridge Pro, a database migration assistant, identifying threats to the migration workflow and credentials. The scope includes the React frontend, the Vite API proxy, and the MySQL database interactions. Using the system's architecture diagrams and security design documents as primary inputs, this session specifically targets risks associated with sensitive data transit and unauthorized access to the migration engine.
+This is an implementation-oriented summary of known security boundaries, not a penetration test, independent STRIDE assessment, or assurance that the service is secure. It reflects the current repository design; verify behavior again after security-sensitive changes.
 
-Applying the STRIDE methodology reveals several critical threats, though some are partially addressed by existing controls like backtick quoting for SQL injection prevention. **Spoofing** and **Elevation of Privilege** are high risks because the API lacks authentication, allowing any user to execute transfers using the application's service account. **Tampering** and **Information Disclosure** risks are prevalent due to the transmission of plaintext credentials from the frontend to the backend and the potential for intercepting traffic. **Repudiation** is currently unaddressed as the system lacks audit logs, while **Denial of Service** threats exist because large-scale transfers can be initiated without rate limiting, potentially exhausting server resources.
+## Current controls
 
-To mitigate these threats, we recommend implementing multi-factor authentication (MFA) and JWT-based session management to prevent spoofing and unauthorized privilege escalation. Encryption in transit via TLS 1.3 must be enforced for both the web application and database connections to prevent information disclosure. Furthermore, a centralized logging service should be integrated to record all migration activities, ensuring non-repudiation and providing a trail for security audits. Implementing request rate limiting and job queuing at the API layer will also protect against resource-exhaustion-based Denial of Service attacks.
+- Database access is performed server-side. Identifiers are validated and quoted for the selected dialect, and SQL values use parameter binding.
+- Request JSON is limited to 1 MiB. Transfer batches default to 500 rows and are capped at 2,000.
+- Read-only MySQL/MariaDB preflight checks mappings and known constraints. Job creation and resume repeat preflight; blocking overrides must match the current fingerprint and are recorded as audit events.
+- Jobs use MySQL primary-key keyset pagination. Pause and cancel take effect at batch boundaries, and progress/checkpoints are persisted after committed batches.
+- Saved job connection/mapping configuration and checkpoint cursor keys are encrypted with AES-256-GCM. Public job responses omit configuration and raw cursor keys.
+- Database connections used by transfer jobs are closed in cleanup paths. Audit events and Prometheus metrics are available.
 
-To ensure these actions are effective, verification should include automated security scans and penetration testing of the API endpoints to confirm that authentication cannot be bypassed. Audit logs must be regularly reviewed to verify they capture the necessary metadata (user, timestamp, source/target tables) for all successful and failed transfers. Finally, performing a follow-up threat model after implementation will validate that the new controls effectively mitigate the identified risks without introducing new vulnerabilities. This comprehensive approach ensures DataBridge Pro meets enterprise security standards and is prepared for future audits.
+## Known security boundaries
+
+- The API has no authentication or authorization. Anyone who can reach it can submit requests using credentials supplied in request bodies. CORS is not an access-control boundary.
+- The application does not configure verified TLS/SSL for database drivers. SQL Server currently disables encryption and trusts the server certificate.
+- Raw database error messages can be returned to API clients. Structured logs and audit details can include operational identifiers such as host, database, and table names; never include passwords or mapping values in diagnostics.
+- The JSON persistence layer is single-process. It does not provide multi-instance coordination, tamper-evident audit storage, or retention management.
+- There is no post-transfer reconciliation or configured database/browser integration test suite.
+
+## Release guidance
+
+Keep the backend on a trusted private network. Before public or multi-tenant deployment, implement and validate authentication, authorization, managed credential references, verified database TLS, protected audit retention, and an appropriate multi-instance persistence strategy. Run security testing against the deployed configuration; this document is not a substitute.

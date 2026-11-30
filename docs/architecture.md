@@ -1,94 +1,32 @@
 # System Architecture
 
-This document outlines the high-level design and architectural components of DataBridge Pro.
+DataBridge Professional is a React SPA backed by one shared API middleware. The API can run inside Vite for development/preview or in the standalone Express server for deployment.
 
-## 🏗 High-Level Overview
+## Runtime boundaries
 
-DataBridge Pro has a React/Vite frontend and a standalone Express backend. Development can run the shared API middleware in Vite, while production runs the backend independently and can serve the built SPA from the same origin.
+1. `src/App.tsx` provides the connection, table discovery, mapping, and transfer workflow.
+2. `src/api.ts` builds requests for the configured API origin.
+3. Vite development/preview uses `testDbConnectionPlugin.ts`; standalone deployment uses `backend/server.ts`.
+4. Both runtime modes mount `backend/api.ts`, which delegates to `backend/database.ts`, `backend/preflight.ts`, and `migrationJobStore.ts`.
+5. MySQL/MariaDB support connection discovery, read-only preflight, and transfer execution. PostgreSQL and SQL Server currently support connection and metadata discovery only; preflight and transfer return `501` for those engines.
+6. Server-owned jobs run in a single-process queue. Job configuration and checkpoint keys are encrypted in the JSON store; status, metrics, and audit exports are exposed through API routes.
 
-### Architectural Diagram
+The backend has no authentication or authorization and does not configure verified database TLS. Its JSON persistence is single-process. Keep the service on a trusted network; CORS is not an access-control boundary.
 
-```mermaid
-%%{init: {'theme': 'base', 'themeVariables': { 'primaryColor': '#2196F3', 'primaryTextColor': '#FFFFFF', 'primaryBorderColor': '#1976D2', 'lineColor': '#212121', 'secondaryColor': '#4CAF50', 'tertiaryColor': '#FF9800', 'mainBkg': '#F5F5F5', 'nodeBorder': '#BDBDBD' }}}%%
-graph TD
-    subgraph Client_Side [Frontend - React 19]
-        UI[User Interface]
-        State[State Management - React Hooks]
-        Wiz[Migration Wizard Engine]
-    end
+## Diagrams and contracts
 
-    subgraph Backend_Service [Standalone Node.js Service]
-        Server[backend/server.ts]
-        API[backend/api.ts]
-        Database[backend/database.ts]
-        Jobs[migrationJobStore.ts]
-    end
+- The [README functional-flow diagram](../README.md#functional-flow) follows the user workflow, preflight, execution, and monitoring.
+- The [detailed architecture diagram](../.github/modernize/assessment/engines/facts/architecture-diagram.md) shows application layers and component relationships.
+- The [OpenAPI contract](openapi.yaml) defines implemented endpoints, schemas, and response codes.
+- The [API reference](api-reference.md) summarizes API routes and operational boundaries.
+- The [persistence architecture](architecture/database.md) documents the actual job store and external database roles.
 
-    subgraph External_Systems [Database Layer]
-        SourceDB[(Source MySQL)]
-        TargetDB[(Target MySQL)]
-    end
+## Build and runtime
 
-    UI --> Wiz
-    Wiz --> State
-    Wiz -- HTTP /api/* --> Server
-    Server --> API
-    API --> Database
-    API --> Jobs
-    Database -- mysql2/promise --> SourceDB
-    Database -- mysql2/promise --> TargetDB
-```
+- `npm run dev` starts Vite on port 3000 with its API adapter.
+- `npm run dev:backend` starts the standalone API in watch mode on `127.0.0.1:3001`.
+- `npm run build` builds the frontend and compiles the backend.
+- `npm start` serves the built SPA and API from the standalone backend.
+- `GET /health/live` and `GET /health/ready` are standalone-server health probes.
 
-## 🧩 Core Components
-
-### 1. Frontend Layer (React)
-- **Wizard Engine**: Orchestrates the 4-step migration workflow (`connection`, `tables`, `mapping`, `transfer`).
-- **State Management**: Uses React's `useState` and `useMemo` to track connection strings, selected tables, and mapping configurations.
-- **UI Components**: Built with Tailwind CSS and Framer Motion for a responsive and interactive user experience.
-
-### 2. Backend Service
-- **`backend/server.ts`**: Standalone Express entry point, health/readiness endpoints, exact-origin CORS configuration, static frontend hosting, and graceful shutdown.
-- **`backend/api.ts`**: Shared `/api/*` handlers for discovery, migration jobs, controls, metrics, and audit exports.
-- **`backend/database.ts`**: MySQL connection lifecycle and strict identifier quoting helpers.
-- **`testDbConnectionPlugin.ts`**: Thin Vite adapter that mounts the same API handlers during development and preview.
-- **`migrationJobStore.ts`**: Durable single-process JSON job state, encrypted configuration, and audit events.
-
-### 3. Database Driver (`mysql2`)
-- Handles all low-level communication with MySQL instances.
-- Supports asynchronous operations and connection pooling (managed per-request in the current implementation).
-
-## 🔄 Service Interactions
-
-### Connection Validation
-1. User enters credentials in the UI.
-2. Frontend sends a `POST` request to `/api/test-db-connection`.
-3. Shared API middleware establishes a temporary connection to verify reachability and database existence.
-4. Success/Failure is returned to the UI.
-
-### Data Mapping and Transfer
-1. UI fetches schema details via `/api/table-schema`.
-2. User defines mappings which are stored in the frontend state.
-3. Upon initiation, the frontend submits the migration plan to `/api/mapped-transfer`.
-4. The backend queues a durable server-owned job and executes committed batches:
-    - Reads from Source DB.
-    - Applies mappings and filters.
-    - Performs `INSERT` (or `INSERT IGNORE`) into Target DB.
-5. The frontend polls job state to display row progress and control the job.
-
-## 🚀 Runtime and Deployment
-
-- `npm run dev` runs the Vite app and API plugin on port 3000.
-- `npm run dev:backend` runs the standalone API in watch mode on loopback port 3001.
-- `npm run build` builds the SPA and compiles the standalone backend to `build/server/`.
-- `npm start` starts the compiled server outside Vite; it serves `dist/` and listens on `HOST`/`PORT`.
-- `Dockerfile` and `compose.yaml` provide a single-origin container deployment and persistent job volume.
-- `GET /health/live` is the liveness probe; `GET /health/ready` verifies the encryption key and job store.
-
-The backend remains unauthenticated, uses a single-process JSON store, and does not configure MySQL TLS. Do not expose it publicly until authentication, credential references, and TLS controls are implemented.
-
-## 🛡 Security Considerations
-
-- **Server-Side Execution**: Database queries run in the standalone backend or Vite development process; credentials are sent from the browser to the configured API origin.
-- **Identifier Quoting**: The database module validates and quotes MySQL identifiers before constructing SQL statements.
-- **Batched Processing**: Transfers are performed in configurable batches (default 500 rows) to manage memory and prevent long-running transaction timeouts.
-- **Deployment Boundary**: CORS restricts browser origins but does not authenticate callers. Use a private network/TLS reverse proxy until the authentication roadmap work is complete.
+See [operations.md](operations.md) for environment settings, deployment constraints, and job persistence behavior.

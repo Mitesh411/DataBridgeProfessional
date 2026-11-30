@@ -1,184 +1,36 @@
-# Database Architecture & Schema Reference
+# Persistence and Database Architecture
 
-This document outlines the PostgreSQL schema representing the operational database configuration for **DataBridge Pro**. While the application during development interfaces with temporary connections, a production-grade deployments manages state, metadata, mappings, and logs in an internal operational metadata store.
+DataBridge Professional does not use a PostgreSQL operational database. Migration state and audit events are stored in a local JSON file; MySQL-family databases are the current transfer source and target.
 
-## 🏗 Entity-Relationship Diagram (ERD)
+## Application persistence
 
-The following diagram illustrates the relationship between metadata entities, formatted in high-contrast Material Design syntax.
+The store is implemented in `migrationJobStore.ts`. It writes one `state.json` file under `.databridge-data` by default, or under the directory configured by `DATABRIDGE_DATA_DIR`.
 
-```mermaid
-%%{init: {'theme': 'base', 'themeVariables': { 'primaryColor': '#2196F3', 'primaryTextColor': '#FFFFFF', 'primaryBorderColor': '#1976D2', 'lineColor': '#212121', 'secondaryColor': '#4CAF50', 'tertiaryColor': '#FF9800', 'mainBkg': '#F5F5F5', 'nodeBorder': '#BDBDBD' }}}%%
-erDiagram
-    PROJECTS ||--o{ CONNECTIONS : "owns"
-    PROJECTS ||--o{ MIGRATION_JOBS : "groups"
-    MIGRATION_JOBS ||--o{ MAPPING_PLANS : "executes"
-    MAPPING_PLANS ||--|{ COLUMN_BINDINGS : "defines"
-    MIGRATION_JOBS ||--o{ TRANSFER_LOGS : "records"
+| Stored record | Main information | Protection and limitations |
+|---|---|---|
+| Migration job | ID, state, timestamps, batch policy, counters, table results, error, and current checkpoint | Single-process JSON store; not suitable for multiple backend replicas |
+| Job configuration | Source and destination connection settings plus table mappings | AES-256-GCM encrypted with `DATABRIDGE_JOB_ENCRYPTION_KEY` |
+| Checkpoint | Job index, source/inserted/skipped row counters, and keyset cursor | Cursor key is encrypted; public API omits raw cursor data |
+| Audit event | ID, time, action, optional job ID, and scalar detail fields | Persisted in the same JSON store and emitted as structured logs; not tamper-evident or retention-managed |
+| Approved mapping suggestion | Source/target column choice and acceptance time | Optional browser local storage, scoped to the exact source/target engine, database, and table pair; it is not a server-side project mapping store |
 
-    PROJECTS {
-        uuid id PK
-        varchar name
-        text description
-        timestamp created_at
-        timestamp updated_at
-    }
+The encryption key must be exactly 64 hexadecimal characters and remain stable across restarts if stored jobs are to remain decryptable. Never commit or log it. The standalone backend requires a valid key during startup and in the readiness check.
 
-    CONNECTIONS {
-        uuid id PK
-        uuid project_id FK
-        varchar type
-        varchar host
-        integer port
-        varchar db_user
-        varchar db_name
-        timestamp created_at
-    }
+## External database connections
 
-    MIGRATION_JOBS {
-        uuid id PK
-        uuid project_id FK
-        varchar status
-        integer total_jobs
-        integer progress_percentage
-        timestamp started_at
-        timestamp completed_at
-    }
+| Engine | Driver | Current capability |
+|---|---|---|
+| MySQL | `mysql2/promise` | Connection test, discovery, read-only preflight, and transfer execution |
+| MariaDB | `mysql2/promise` | Connection test, discovery, read-only preflight, and transfer execution |
+| PostgreSQL | `pg` | Connection test and public-schema table, column, and foreign-key discovery |
+| SQL Server | `mssql` | Connection test and table, column, and foreign-key discovery |
 
-    MAPPING_PLANS {
-        uuid id PK
-        uuid job_id FK
-        varchar source_table
-        varchar target_table
-        varchar row_filter_column
-        integer sequence_order
-    }
+PostgreSQL and SQL Server do not yet support transfer preflight or execution; those requests return `501`. The application does not currently configure verified TLS/SSL for database drivers.
 
-    COLUMN_BINDINGS {
-        uuid id PK
-        uuid mapping_plan_id FK
-        varchar target_column
-        varchar binding_kind
-        varchar source_column
-        text literal_value
-    }
+## Transfer data model
 
-    TRANSFER_LOGS {
-        uuid id PK
-        uuid job_id FK
-        varchar log_level
-        text message
-        timestamp logged_at
-    }
-```
+A transfer request holds the connection configuration and a non-empty ordered `jobs` list. Each job maps one source table to one target table. Target-column bindings either select a source column or supply a literal string/null value. An optional row filter skips source rows whose specified column is null, undefined, or an empty string.
 
----
+Execution requires a source primary key and uses keyset pagination. Target inserts run in batches and commit before a checkpoint is persisted. Pause, cancel, and resume act at committed batch boundaries. A process failure between a target commit and its checkpoint write can replay a batch; inspect the target before resuming after an unexpected restart.
 
-## 🗃 Table Definitions & Indexes
-
-### 1. `projects`
-Stores overall migration project environments.
-
-| Field | Type | Nullable | Description | Key |
-| --- | --- | --- | --- | --- |
-| `id` | `uuid` | NO | Unique project identifier | PK |
-| `name` | `varchar(255)` | NO | Name of the migration project | |
-| `description` | `text` | YES | Optional descriptive text | |
-| `created_at` | `timestamp` | NO | Creation date | |
-| `updated_at` | `timestamp` | NO | Modification date | |
-
-- **Indexes**:
-  - `projects_pkey` (Primary Key on `id`)
-
----
-
-### 2. `connections`
-Maintains configured connections per project (e.g., source and target).
-
-| Field | Type | Nullable | Description | Key |
-| --- | --- | --- | --- | --- |
-| `id` | `uuid` | NO | Unique connection identifier | PK |
-| `project_id` | `uuid` | NO | Project the connection belongs to | FK |
-| `type` | `varchar(50)` | NO | Type of database connection (`source` or `destination`) | |
-| `host` | `varchar(255)` | NO | Database server host domain or IP | |
-| `port` | `integer` | NO | Database connection port | |
-| `db_user` | `varchar(255)` | NO | Username | |
-| `db_name` | `varchar(255)` | NO | Name of the schema / database | |
-| `created_at` | `timestamp` | NO | Metadata record timestamp | |
-
-- **Indexes**:
-  - `connections_pkey` (Primary Key on `id`)
-  - `connections_project_id_idx` (Index on `project_id` for quick lookups)
-
----
-
-### 3. `migration_jobs`
-Represents an instance of a queued/executed data transfer workflow.
-
-| Field | Type | Nullable | Description | Key |
-| --- | --- | --- | --- | --- |
-| `id` | `uuid` | NO | Unique migration execution run ID | PK |
-| `project_id` | `uuid` | NO | Reference to the project | FK |
-| `status` | `varchar(50)` | NO | Execution status (`idle`, `running`, `completed`, `aborted`, `failed`) | |
-| `total_jobs` | `integer` | NO | Count of tables included in the transfer | |
-| `progress_percentage` | `integer` | NO | Current progression score (0 to 100) | |
-| `started_at` | `timestamp` | YES | Execution start timestamp | |
-| `completed_at` | `timestamp` | YES | Execution completion timestamp | |
-
-- **Indexes**:
-  - `migration_jobs_pkey` (Primary Key on `id`)
-  - `migration_jobs_project_id_idx` (Index on `project_id`)
-
----
-
-### 4. `mapping_plans`
-Stores table-to-table mappings grouped under an execution job.
-
-| Field | Type | Nullable | Description | Key |
-| --- | --- | --- | --- | --- |
-| `id` | `uuid` | NO | Unique mapping plan record ID | PK |
-| `job_id` | `uuid` | NO | Grouping migration job | FK |
-| `source_table` | `varchar(255)` | NO | Name of the source table | |
-| `target_table` | `varchar(255)` | NO | Name of the destination table | |
-| `row_filter_column` | `varchar(255)` | YES | Field name used to assert non-empty rows | |
-| `sequence_order` | `integer` | NO | Sequence hierarchy execution rank | |
-
-- **Indexes**:
-  - `mapping_plans_pkey` (Primary Key on `id`)
-  - `mapping_plans_job_id_idx` (Index on `job_id`)
-  - `mapping_plans_source_target_idx` (Index on `source_table`, `target_table`)
-
----
-
-### 5. `column_bindings`
-Documents column mapping rules for each table pair.
-
-| Field | Type | Nullable | Description | Key |
-| --- | --- | --- | --- | --- |
-| `id` | `uuid` | NO | Unique column binding record ID | PK |
-| `mapping_plan_id` | `uuid` | NO | Owning mapping plan ID | FK |
-| `target_column` | `varchar(255)` | NO | Target column identifier | |
-| `binding_kind` | `varchar(50)` | NO | Binding mechanism (`source` or `literal`) | |
-| `source_column` | `varchar(255)` | YES | Associated source column | |
-| `literal_value` | `text` | YES | Value assigned for literal mappings | |
-
-- **Indexes**:
-  - `column_bindings_pkey` (Primary Key on `id`)
-  - `column_bindings_mapping_plan_id_idx` (Index on `mapping_plan_id`)
-
----
-
-### 6. `transfer_logs`
-Saves detailed log statements output by the migration execution pipeline.
-
-| Field | Type | Nullable | Description | Key |
-| --- | --- | --- | --- | --- |
-| `id` | `uuid` | NO | Unique log identifier | PK |
-| `job_id` | `uuid` | NO | Association with the running job | FK |
-| `log_level` | `varchar(50)` | NO | Logging severity (`INFO`, `SUCCESS`, `WARN`, `ERROR`) | |
-| `message` | `text` | NO | Formatted text representation of events | |
-| `logged_at` | `timestamp` | NO | Recording timestamp | |
-
-- **Indexes**:
-  - `transfer_logs_pkey` (Primary Key on `id`)
-  - `transfer_logs_job_id_idx` (Index on `job_id` for retrieval during live streaming)
-  - `transfer_logs_logged_at_idx` (Index on `logged_at` for sequencing logs chronological)
+For table evidence, blocker fingerprints, and API response schemas, see the [preflight implementation](../../backend/preflight.ts) and [OpenAPI contract](../openapi.yaml).

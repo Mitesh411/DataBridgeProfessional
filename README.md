@@ -1,6 +1,6 @@
 # DataBridge Professional
 
-DataBridge Professional is a React and Node.js migration workspace for configuring MySQL-to-MySQL data transfers. It provides a guided four-step UI, server-owned migration jobs, read-only preflight checks, schema diffing, mapping suggestions, and job-level audit and metrics.
+DataBridge Professional is a React and Node.js migration workspace for configuring MySQL/MariaDB data transfers. It provides a guided four-step UI, server-owned migration jobs, read-only preflight checks, schema diffing, mapping suggestions, and job-level audit and metrics.
 
 **Audience:** database engineers, migration operators, and developers maintaining the application.
 
@@ -46,7 +46,7 @@ flowchart TD
         ExpressHealth["Standalone Express health handlers"]
     end
     subgraph Persistence["Local persistence and databases"]
-        JobStore[("Encrypted job configuration, checkpoints, audit")]
+        JobStore[("JSON jobs, encrypted config and cursors, audit")]
         SourceDb[("MySQL or MariaDB source")]
         TargetDb[("MySQL or MariaDB target")]
     end
@@ -246,4 +246,5 @@ Before submitting a change:
 
 - Use disposable databases for API and transfer testing.
 - Do not expose the standalone backend publicly until authentication, authorization, credential management, and MySQL/database TLS are implemented.
-- Review [docs/operations.md](docs/operations.md), [docs/api-reference.md](docs/api-reference.md), and [ProductRoadmap.md](ProductRoadmap.md) for deployment and roadmap details.
+- Browse the [documentation index](docs/index.md) for architecture, development, operations, and API references.
+- Review [ProductRoadmap.md](ProductRoadmap.md) for completed foundations and remaining roadmap work.
