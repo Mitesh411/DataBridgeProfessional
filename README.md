@@ -17,6 +17,84 @@ DataBridge Professional is a React and Node.js migration workspace for configuri
 - Standalone Express backend plus a Vite development adapter.
 - PostgreSQL and SQL Server connection, table, column, and foreign-key discovery; transfer execution is not yet enabled for them.
 
+## Functional Flow
+
+The diagram follows a migration from connection setup through mapping, preflight, background execution, and job monitoring. Vite development and the standalone Express server both mount the same API routes.
+
+<!-- mermaid-checked: no \n, no em-dash/en-dash, no {} in labels, subgraphs are id["label"], arrows are -->|"label"|, all subgraphs closed by end, ids unique -->
+```mermaid
+flowchart TD
+    Operator(("Migration operator"))
+    subgraph Client["Browser application"]
+        Wizard["React migration wizard"]
+        MapLogic["Schema diff and mapping suggestions"]
+        LocalMappings[("Approved mappings in local storage")]
+    end
+    subgraph Runtime["API runtime"]
+        RuntimeChoice["Vite adapter or standalone Express"]
+        SharedApi["Shared API routes"]
+        Discovery["Connection and schema discovery"]
+        Preflight["Read-only preflight"]
+        EngineGate["Transfer engine supported"]
+        Review["Review current findings"]
+        StartRequest["Submit plan and current approval"]
+        ServerGate["Server repeats preflight"]
+        Queue["Queued migration job"]
+        Worker["Background batch worker"]
+        Status["Job status and controls"]
+        Unsupported["PostgreSQL and SQL Server transfer returns 501"]
+        ExpressHealth["Standalone Express health handlers"]
+    end
+    subgraph Persistence["Local persistence and databases"]
+        JobStore[("Encrypted job configuration, checkpoints, audit")]
+        SourceDb[("MySQL or MariaDB source")]
+        TargetDb[("MySQL or MariaDB target")]
+    end
+    subgraph Observability["Health and observability"]
+        Health["Liveness and readiness probes"]
+        Metrics["Prometheus metrics endpoint"]
+        Audit["Audit export endpoint"]
+    end
+
+    Operator --> Wizard
+    Wizard --> RuntimeChoice
+    RuntimeChoice --> SharedApi
+    SharedApi --> Discovery
+    Discovery --> Wizard
+    Wizard --> MapLogic
+    MapLogic --> LocalMappings
+    LocalMappings --> MapLogic
+    MapLogic --> Wizard
+    Wizard --> Preflight
+    Preflight --> EngineGate
+    EngineGate -->|"MySQL or MariaDB"| Review
+    EngineGate -->|"PostgreSQL or SQL Server"| Unsupported
+    Review -->|"clear or approved"| StartRequest
+    Review -->|"decline or edit plan"| Wizard
+    StartRequest --> SharedApi
+    SharedApi --> ServerGate
+    ServerGate -->|"Clear or approved"| Queue
+    ServerGate -->|"New or unapproved blockers"| Review
+    Review -->|"approve current fingerprint"| StartRequest
+    Queue --> Worker
+    Worker -->|"Keyset reads"| SourceDb
+    Worker -->|"Committed batches"| TargetDb
+    Worker -->|"Persist progress"| JobStore
+    Worker --> Status
+    Wizard -->|"Poll or control job"| Status
+    Status --> JobStore
+    SharedApi --> Metrics
+    Metrics --> JobStore
+    SharedApi --> Audit
+    Audit --> JobStore
+    Health --> ExpressHealth
+    ExpressHealth --> RuntimeChoice
+```
+
+PostgreSQL and SQL Server support connection and schema discovery only. Transfer preflight and execution currently support MySQL and MariaDB. Job configurations are encrypted at rest; the JSON job store is single-process.
+
+See the detailed [application architecture and component relationships](.github/modernize/assessment/engines/facts/architecture-diagram.md).
+
 ## Installation
 
 ### Prerequisites
