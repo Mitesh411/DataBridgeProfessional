@@ -52,6 +52,9 @@ import {
   type MysqlTableRow,
   type MysqlColumnSchema,
   type PreflightReport,
+  type VerificationPolicy,
+  type VerificationPolicyMode,
+  type VerificationReport,
   type DatabaseEngine,
   type QueuedMappingPlan,
 } from './types';
@@ -480,12 +483,25 @@ type MappedTransferJobResult = {
   sourceRows: number;
   insertedRows: number;
   skippedRows?: number;
+  failedRows?: number;
+  updatedRows?: number;
   durationMs?: number;
 };
 
 type MigrationJobStatus = {
   id: string;
-  state: 'Draft' | 'Validating' | 'Ready' | 'Queued' | 'Running' | 'Paused' | 'Failed' | 'Completed' | 'Cancelled';
+  state:
+    | 'Draft'
+    | 'Validating'
+    | 'Ready'
+    | 'Queued'
+    | 'Running'
+    | 'Verifying'
+    | 'AwaitingApproval'
+    | 'Paused'
+    | 'Failed'
+    | 'Completed'
+    | 'Cancelled';
   totalRows: number;
   processedRows: number;
   insertedRows: number;
@@ -494,6 +510,8 @@ type MigrationJobStatus = {
   pauseRequested: boolean;
   cancelRequested: boolean;
   error?: string;
+  verificationPolicy?: VerificationPolicy;
+  verification?: VerificationReport;
   results: MappedTransferJobResult[];
 };
 
@@ -550,6 +568,7 @@ async function postMappedTransfer(
     onDuplicate?: 'error' | 'ignore';
     allowBlockingFindings?: boolean;
     approvedBlockingFingerprint?: string;
+    verificationPolicy?: VerificationPolicy;
   },
 ): Promise<
   | { ok: true; jobId: string }
@@ -587,6 +606,7 @@ async function postMappedTransfer(
         onDuplicate,
         allowBlockingFindings: opts?.allowBlockingFindings === true,
         approvedBlockingFingerprint: opts?.approvedBlockingFingerprint,
+        verificationPolicy: opts?.verificationPolicy,
       }),
     });
     const data = (await res.json().catch(() => ({}))) as {
@@ -638,6 +658,54 @@ async function postMigrationJobAction(
     return {ok: true};
   } catch (error) {
     return {ok: false, message: error instanceof Error ? error.message : `Could not ${action} migration job.`};
+  }
+}
+
+async function postVerifyJob(
+  jobId: string,
+  verificationPolicy?: VerificationPolicy,
+): Promise<{ok: true; job: MigrationJobStatus} | {ok: false; message: string}> {
+  try {
+    const response = await fetch(apiUrl(`/api/migration-jobs/${jobId}/verify`), {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({verificationPolicy}),
+    });
+    const data = (await response.json().catch(() => ({}))) as {
+      ok?: boolean;
+      message?: string;
+      job?: MigrationJobStatus;
+    };
+    if (!response.ok || !data.ok || !data.job) {
+      return {ok: false, message: data.message ?? 'Could not run post-transfer verification.'};
+    }
+    return {ok: true, job: data.job};
+  } catch (error) {
+    return {ok: false, message: error instanceof Error ? error.message : 'Could not run post-transfer verification.'};
+  }
+}
+
+async function postApproveVerification(
+  jobId: string,
+  approvedMismatchFingerprint: string,
+): Promise<{ok: true; job: MigrationJobStatus} | {ok: false; message: string}> {
+  try {
+    const response = await fetch(apiUrl(`/api/migration-jobs/${jobId}/approve-verification`), {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({approvedMismatchFingerprint}),
+    });
+    const data = (await response.json().catch(() => ({}))) as {
+      ok?: boolean;
+      message?: string;
+      job?: MigrationJobStatus;
+    };
+    if (!response.ok || !data.ok || !data.job) {
+      return {ok: false, message: data.message ?? 'Could not approve verification findings.'};
+    }
+    return {ok: true, job: data.job};
+  } catch (error) {
+    return {ok: false, message: error instanceof Error ? error.message : 'Could not approve verification findings.'};
   }
 }
 
@@ -2359,13 +2427,25 @@ function TransferStep({
   selectedSourceTables,
   selectedTargetTables,
 }: TransferStepProps) {
-  type RunPhase = 'idle' | 'running' | 'paused' | 'completed' | 'cancelled' | 'failed';
+  type RunPhase = 'idle' | 'running' | 'paused' | 'awaiting-approval' | 'completed' | 'cancelled' | 'failed';
   const [phase, setPhase] = useState<RunPhase>('idle');
   const [progress, setProgress] = useState(0);
   const [logs, setLogs] = useState<string[]>([]);
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
   const [lastResults, setLastResults] = useState<MappedTransferJobResult[] | null>(null);
   const [skipDuplicateKeys, setSkipDuplicateKeys] = useState(false);
+  const [verificationPolicy, setVerificationPolicy] = useState<VerificationPolicy>({
+    enabled: true,
+    mode: 'advisory',
+    sampleComparison: false,
+    sampleSize: 25,
+    checksumValidation: true,
+    foreignKeyValidation: true,
+    keyCoverageValidation: true,
+  });
+  const [verificationPending, setVerificationPending] = useState(false);
+  const [verificationError, setVerificationError] = useState<string | null>(null);
+  const [approvedMismatchFingerprint, setApprovedMismatchFingerprint] = useState<string | null>(null);
   const [jobId, setJobId] = useState<string | null>(() => window.localStorage.getItem('databridge-active-job'));
   const [jobStatus, setJobStatus] = useState<MigrationJobStatus | null>(null);
   const [controlPending, setControlPending] = useState(false);
@@ -2459,11 +2539,25 @@ function TransferStep({
         if (!active) return;
         const status = data.job;
         setJobStatus(status);
-        setProgress(status.totalRows > 0 ? Math.min(100, (status.processedRows / status.totalRows) * 100) : status.state === 'Completed' ? 100 : 0);
+        setProgress(
+          status.totalRows > 0
+            ? Math.min(100, (status.processedRows / status.totalRows) * 100)
+            : status.state === 'Completed' || status.state === 'AwaitingApproval'
+              ? 100
+              : 0,
+        );
         setLastResults(status.results);
-        if (status.state === 'Running' || status.state === 'Queued' || status.state === 'Validating' || status.state === 'Ready') {
+        if (
+          status.state === 'Running' ||
+          status.state === 'Queued' ||
+          status.state === 'Validating' ||
+          status.state === 'Ready' ||
+          status.state === 'Verifying'
+        ) {
           setPhase('running');
           timer = setTimeout(() => void poll(), 1000);
+        } else if (status.state === 'AwaitingApproval') {
+          setPhase('awaiting-approval');
         } else if (status.state === 'Paused') {
           setPhase('paused');
         } else if (status.state === 'Completed') {
@@ -2517,10 +2611,13 @@ function TransferStep({
     }
 
     setControlPending(true);
+    setVerificationError(null);
+    setApprovedMismatchFingerprint(null);
     const out = await postMappedTransfer(sourceA, destB, transferJobs, {
       onDuplicate: skipDuplicateKeys ? 'ignore' : 'error',
       allowBlockingFindings: planBlockersApproved,
       approvedBlockingFingerprint: planBlockersApproved ? preflightReport?.blockingFingerprint : undefined,
+      verificationPolicy,
     });
     setControlPending(false);
 
@@ -2556,7 +2653,48 @@ function TransferStep({
     skipDuplicateKeys,
     sourceA,
     transferJobs,
+    verificationPolicy,
   ]);
+
+  const runPostTransferVerification = async () => {
+    if (!jobId || verificationPending) return;
+    setVerificationPending(true);
+    setVerificationError(null);
+    setApprovedMismatchFingerprint(null);
+    const result = await postVerifyJob(jobId, {...verificationPolicy, enabled: true});
+    setVerificationPending(false);
+    if (result.ok === false) {
+      setVerificationError(result.message);
+      appendLog('ERROR', result.message);
+      return;
+    }
+    setJobStatus(result.job);
+    if (result.job.state === 'AwaitingApproval') setPhase('awaiting-approval');
+    else if (result.job.state === 'Completed') setPhase('completed');
+    else if (result.job.state === 'Failed') {
+      setPhase('failed');
+      setErrorDetail(result.job.error ?? 'Verification blocked completion.');
+    }
+    appendLog('INFO', `Post-transfer verification completed (${result.job.verification?.status ?? 'done'}).`);
+  };
+
+  const approveVerificationDrift = async () => {
+    const fingerprint = jobStatus?.verification?.mismatchFingerprint;
+    if (!jobId || !fingerprint || approvedMismatchFingerprint !== fingerprint || verificationPending) return;
+    setVerificationPending(true);
+    setVerificationError(null);
+    const result = await postApproveVerification(jobId, fingerprint);
+    setVerificationPending(false);
+    if (result.ok === false) {
+      setVerificationError(result.message);
+      appendLog('ERROR', result.message);
+      return;
+    }
+    setJobStatus(result.job);
+    setPhase('completed');
+    setErrorDetail(null);
+    appendLog('SUCCESS', `Verification drift approved and migration job ${jobId} marked Completed.`);
+  };
 
   const controlJob = async (action: 'pause' | 'cancel' | 'resume', allowBlockingFindings = false) => {
     if (!jobId) return;
@@ -2594,18 +2732,22 @@ function TransferStep({
     phase === 'idle'
       ? 'Ready'
       : phase === 'running'
-        ? jobStatus?.pauseRequested
-          ? 'Pausing…'
-          : jobStatus?.cancelRequested
-            ? 'Cancelling…'
-            : 'Transferring…'
-        : phase === 'paused'
-          ? 'Paused'
-          : phase === 'completed'
-            ? 'Completed'
-            : phase === 'failed'
-              ? 'Failed'
-              : 'Cancelled';
+        ? jobStatus?.state === 'Verifying'
+          ? 'Verifying data quality…'
+          : jobStatus?.pauseRequested
+            ? 'Pausing…'
+            : jobStatus?.cancelRequested
+              ? 'Cancelling…'
+              : 'Transferring…'
+        : phase === 'awaiting-approval'
+          ? 'Awaiting verification approval'
+          : phase === 'paused'
+            ? 'Paused'
+            : phase === 'completed'
+              ? 'Completed'
+              : phase === 'failed'
+                ? 'Failed'
+                : 'Cancelled';
 
   return (
     <motion.div
@@ -2926,7 +3068,7 @@ function TransferStep({
                     ? 'text-emerald-600'
                     : phase === 'failed'
                       ? 'text-red-600'
-                      : phase === 'cancelled' || phase === 'paused'
+                      : phase === 'cancelled' || phase === 'paused' || phase === 'awaiting-approval'
                         ? 'text-amber-700'
                         : phase === 'running'
                           ? 'text-primary'
@@ -2967,6 +3109,115 @@ function TransferStep({
               </span>
             </span>
           </label>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3 text-sm text-slate-700">
+            <label className="flex items-start gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                className="mt-1 rounded border-slate-300"
+                checked={verificationPolicy.enabled}
+                disabled={phase === 'running'}
+                onChange={(e) => setVerificationPolicy((prev) => ({...prev, enabled: e.target.checked}))}
+              />
+              <span>
+                <span className="font-bold text-slate-900">Post-transfer data quality verification</span>
+                <span className="block text-xs text-slate-500 mt-0.5">
+                  Reconciles row counts, key coverage, foreign-key validity, aggregate checksums, and optional sampled rows.
+                </span>
+              </span>
+            </label>
+
+            {verificationPolicy.enabled && (
+              <div className="space-y-2.5 pt-2 border-t border-slate-100 text-xs">
+                <label className="block space-y-1">
+                  <span className="font-bold text-slate-700">Verification policy on drift</span>
+                  <select
+                    value={verificationPolicy.mode}
+                    disabled={phase === 'running'}
+                    onChange={(e) =>
+                      setVerificationPolicy((prev) => ({
+                        ...prev,
+                        mode: e.target.value as VerificationPolicyMode,
+                      }))
+                    }
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800"
+                  >
+                    <option value="advisory">Report drift only (complete job)</option>
+                    <option value="require-approval">Require operator approval on drift</option>
+                    <option value="block-completion">Block completion (fail job on drift)</option>
+                  </select>
+                </label>
+
+                <div className="space-y-1.5">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      className="rounded border-slate-300"
+                      checked={verificationPolicy.keyCoverageValidation}
+                      disabled={phase === 'running'}
+                      onChange={(e) =>
+                        setVerificationPolicy((prev) => ({...prev, keyCoverageValidation: e.target.checked}))
+                      }
+                    />
+                    <span>Primary &amp; unique-key coverage</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      className="rounded border-slate-300"
+                      checked={verificationPolicy.foreignKeyValidation}
+                      disabled={phase === 'running'}
+                      onChange={(e) =>
+                        setVerificationPolicy((prev) => ({...prev, foreignKeyValidation: e.target.checked}))
+                      }
+                    />
+                    <span>Foreign-key validity (orphan check)</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      className="rounded border-slate-300"
+                      checked={verificationPolicy.checksumValidation}
+                      disabled={phase === 'running'}
+                      onChange={(e) =>
+                        setVerificationPolicy((prev) => ({...prev, checksumValidation: e.target.checked}))
+                      }
+                    />
+                    <span>Aggregate SHA-256 XOR checksum</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      className="rounded border-slate-300"
+                      checked={verificationPolicy.sampleComparison}
+                      disabled={phase === 'running'}
+                      onChange={(e) =>
+                        setVerificationPolicy((prev) => ({...prev, sampleComparison: e.target.checked}))
+                      }
+                    />
+                    <span>Sampled-row value comparison</span>
+                  </label>
+                  {verificationPolicy.sampleComparison && (
+                    <label className="flex items-center justify-between gap-2 pl-5 pt-1">
+                      <span className="text-slate-600">Sample size (1–500)</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={500}
+                        value={verificationPolicy.sampleSize}
+                        disabled={phase === 'running'}
+                        onChange={(e) => {
+                          const n = Math.max(1, Math.min(500, Math.floor(Number(e.target.value) || 1)));
+                          setVerificationPolicy((prev) => ({...prev, sampleSize: n}));
+                        }}
+                        className="w-20 rounded border border-slate-200 bg-white px-2 py-1 text-right font-mono text-xs"
+                      />
+                    </label>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
 
           {!jobId || (phase !== 'paused' && phase !== 'failed') ? (
             <button
@@ -3050,7 +3301,7 @@ function TransferStep({
                 <button
                   type="button"
                   onClick={() => void controlJob('cancel')}
-                  disabled={(phase !== 'running' && phase !== 'paused') || Boolean(jobStatus?.cancelRequested) || controlPending}
+                  disabled={(phase !== 'running' && phase !== 'paused' && phase !== 'awaiting-approval') || Boolean(jobStatus?.cancelRequested) || controlPending}
                   className="bg-red-600 text-white font-bold py-2 px-4 rounded-lg hover:brightness-110 transition-all text-xs flex items-center gap-2 shadow-md disabled:opacity-40"
                 >
                   <XCircle size={14} /> {jobStatus?.cancelRequested ? 'Cancelling…' : 'Cancel'}
@@ -3111,6 +3362,254 @@ function TransferStep({
               </div>
             </div>
           </div>
+
+          {jobStatus && (jobStatus.verification || (jobStatus.results.length > 0 && (phase === 'completed' || phase === 'awaiting-approval' || phase === 'failed'))) && (
+            <section
+              aria-labelledby="verification-report-title"
+              className={`rounded-xl border p-5 space-y-4 ${
+                jobStatus.verification?.status === 'failed'
+                  ? 'border-red-200 bg-red-50/70'
+                  : jobStatus.verification?.status === 'awaiting_approval' || jobStatus.verification?.status === 'drift_detected'
+                    ? 'border-amber-200 bg-amber-50/70'
+                    : 'border-emerald-200 bg-emerald-50/60'
+              }`}
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h3 id="verification-report-title" className="text-lg font-bold text-slate-900 flex items-center gap-2">
+                    <ShieldCheck size={18} className="text-primary shrink-0" />
+                    Post-transfer data quality verification
+                  </h3>
+                  {jobStatus.verification ? (
+                    <p className="mt-1 text-xs text-slate-600">
+                      Read-only reconciliation · {new Date(jobStatus.verification.generatedAt).toLocaleString()} · Policy:{' '}
+                      <strong className="uppercase">{jobStatus.verification.policy.mode}</strong>
+                      {jobStatus.verification.approvedAt
+                        ? ` · Approved ${new Date(jobStatus.verification.approvedAt).toLocaleString()}`
+                        : ''}
+                    </p>
+                  ) : (
+                    <p className="mt-1 text-xs text-slate-600">
+                      Verification was not run for this job yet. Run it now to reconcile source and target tables.
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {jobStatus.verification && (
+                    <>
+                      <span
+                        className={`rounded-full px-3 py-1 text-xs font-bold ${
+                          jobStatus.verification.status === 'passed' || jobStatus.verification.status === 'approved'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : jobStatus.verification.status === 'failed'
+                              ? 'bg-red-100 text-red-800'
+                              : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {jobStatus.verification.status === 'passed'
+                          ? 'Verified'
+                          : jobStatus.verification.status === 'approved'
+                            ? 'Approved'
+                            : jobStatus.verification.status === 'awaiting_approval'
+                              ? 'Awaiting approval'
+                              : jobStatus.verification.status === 'failed'
+                                ? 'Blocked'
+                                : jobStatus.verification.status === 'drift_detected'
+                                  ? 'Drift detected'
+                                  : 'Skipped'}
+                      </span>
+                      <span className="rounded-full bg-red-100 px-2.5 py-1 text-xs font-bold text-red-800">
+                        {jobStatus.verification.summary.mismatch} mismatches
+                      </span>
+                      <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-bold text-amber-800">
+                        {jobStatus.verification.summary.warning} warnings
+                      </span>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void runPostTransferVerification()}
+                    disabled={verificationPending || phase === 'running'}
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                  >
+                    {verificationPending ? 'Verifying…' : jobStatus.verification ? 'Re-run verification' : 'Run verification'}
+                  </button>
+                  {jobStatus.verification && jobId && (
+                    <a
+                      href={apiUrl(`/api/migration-jobs/${jobId}/verification?download=1`)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="rounded-lg border border-primary/30 bg-white px-3 py-1.5 text-xs font-bold text-primary hover:bg-primary/5"
+                    >
+                      Download JSON
+                    </a>
+                  )}
+                </div>
+              </div>
+
+              {verificationError && <p role="alert" className="text-sm text-red-700">{verificationError}</p>}
+
+              {jobStatus.verification && (
+                <>
+                  <div className="space-y-3">
+                    {jobStatus.verification.tables.map((table) => (
+                      <div
+                        key={`${table.jobIndex}-${table.sourceTable}-${table.targetTable}`}
+                        className="rounded-lg border border-slate-200/80 bg-white/90 p-3.5 space-y-2 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="font-bold text-slate-900 font-mono">
+                            Job {table.jobIndex + 1}: {table.sourceTable} → {table.targetTable}
+                          </p>
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${
+                              table.status === 'matched'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {table.status === 'matched' ? 'Matched' : 'Drift detected'}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-slate-700">
+                          <div className="rounded bg-slate-50 p-2">
+                            <p className="text-[10px] uppercase text-slate-400 font-bold">Source / Target</p>
+                            <p className="font-bold text-slate-900 tabular-nums">
+                              {table.rowCounts.sourceRows.toLocaleString()} → {table.rowCounts.targetRows.toLocaleString()}
+                            </p>
+                            {table.rowCounts.expectedSourceRows !== table.rowCounts.sourceRows && (
+                              <p className="text-[10px] text-slate-500">
+                                Eligible: {table.rowCounts.expectedSourceRows.toLocaleString()}
+                              </p>
+                            )}
+                          </div>
+                          <div className="rounded bg-slate-50 p-2">
+                            <p className="text-[10px] uppercase text-slate-400 font-bold">Row outcomes</p>
+                            <p className="font-semibold text-slate-800 tabular-nums">
+                              +{table.rowCounts.insertedRows.toLocaleString()} in · {table.rowCounts.skippedRows.toLocaleString()} skip
+                            </p>
+                            <p className="text-[10px] text-slate-500 tabular-nums">
+                              {table.rowCounts.failedRows.toLocaleString()} failed · {table.rowCounts.updatedRows.toLocaleString()} updated
+                            </p>
+                          </div>
+                          <div className="rounded bg-slate-50 p-2">
+                            <p className="text-[10px] uppercase text-slate-400 font-bold">Checksum</p>
+                            <p className="font-bold text-slate-900 capitalize">{table.checksum.status}</p>
+                            {table.checksum.sourceChecksum && (
+                              <p className="text-[10px] font-mono text-slate-500 truncate" title={table.checksum.sourceChecksum}>
+                                {table.checksum.sourceChecksum.slice(0, 12)}…
+                              </p>
+                            )}
+                          </div>
+                          <div className="rounded bg-slate-50 p-2">
+                            <p className="text-[10px] uppercase text-slate-400 font-bold">Sampled rows</p>
+                            <p className="font-bold text-slate-900 capitalize">{table.sampleComparison.status}</p>
+                            {table.sampleComparison.sampledRows > 0 && (
+                              <p className="text-[10px] text-slate-500 tabular-nums">
+                                {table.sampleComparison.matchedRows}/{table.sampleComparison.sampledRows} matched
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        {table.keyCoverage.length > 0 && (
+                          <div className="text-[11px] text-slate-600">
+                            <span className="font-bold text-slate-700">Key coverage: </span>
+                            {table.keyCoverage
+                              .map((k) =>
+                                k.mapped
+                                  ? `${k.indexName} (${k.coveragePercent?.toFixed(1)}%, ${k.missingKeyCount ?? 0} missing)`
+                                  : `${k.indexName} (unmapped)`,
+                              )
+                              .join(' · ')}
+                          </div>
+                        )}
+                        {table.foreignKeyValidity.length > 0 && (
+                          <div className="text-[11px] text-slate-600">
+                            <span className="font-bold text-slate-700">Foreign keys: </span>
+                            {table.foreignKeyValidity
+                              .map((fk) =>
+                                fk.valid
+                                  ? `${fk.columnName} → ${fk.referencedTable} (valid)`
+                                  : `${fk.columnName} → ${fk.referencedTable} (${fk.orphanCount} orphan(s))`,
+                              )
+                              .join(' · ')}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+
+                  {jobStatus.verification.findings.length === 0 ? (
+                    <p className="text-sm font-semibold text-emerald-800">
+                      All post-transfer data quality checks passed with no drift or unresolved mismatches.
+                    </p>
+                  ) : (
+                    <ul className="space-y-2">
+                      {jobStatus.verification.findings.map((finding) => (
+                        <li
+                          key={finding.id}
+                          className={`rounded-lg border bg-white/90 p-3 text-sm ${
+                            finding.severity === 'mismatch'
+                              ? 'border-red-200'
+                              : finding.severity === 'warning'
+                                ? 'border-amber-200'
+                                : 'border-slate-200'
+                          }`}
+                        >
+                          <p className="font-bold text-slate-900">
+                            {finding.severity === 'mismatch'
+                              ? 'Mismatch'
+                              : finding.severity === 'warning'
+                                ? 'Warning'
+                                : 'Info'}
+                            : {finding.title}
+                          </p>
+                          <p className="mt-1 text-slate-700 text-xs">{finding.detail}</p>
+                          <p className="mt-1 text-[11px] text-slate-500">Suggested action: {finding.remediation}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+
+                  {phase === 'awaiting-approval' && jobStatus.verification.status === 'awaiting_approval' && (
+                    <div className="rounded-lg border border-amber-300 bg-white p-4 space-y-3">
+                      <label className="flex items-start gap-3 text-sm text-amber-950 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          className="mt-1 rounded border-amber-400"
+                          checked={approvedMismatchFingerprint === jobStatus.verification.mismatchFingerprint}
+                          onChange={(e) =>
+                            setApprovedMismatchFingerprint(
+                              e.target.checked ? jobStatus.verification!.mismatchFingerprint : null,
+                            )
+                          }
+                          disabled={verificationPending}
+                        />
+                        <span>
+                          I reviewed the post-transfer drift and unresolved mismatches and explicitly approve marking
+                          this migration job as Completed.
+                        </span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => void approveVerificationDrift()}
+                        disabled={
+                          verificationPending ||
+                          approvedMismatchFingerprint !== jobStatus.verification.mismatchFingerprint
+                        }
+                        className="rounded-lg bg-amber-600 px-4 py-2 text-xs font-bold text-white hover:bg-amber-700 disabled:opacity-40"
+                      >
+                        {verificationPending ? 'Approving…' : 'Approve drift & complete job'}
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+            </section>
+          )}
 
           <div className="bg-slate-50 rounded-xl border border-slate-200 p-5">
             <div className="flex items-center justify-between gap-2 mb-3">

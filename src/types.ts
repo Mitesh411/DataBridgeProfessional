@@ -89,3 +89,115 @@ export interface PreflightReport {
   }>;
   findings: PreflightFinding[];
 }
+
+export type VerificationPolicyMode = 'advisory' | 'require-approval' | 'block-completion';
+
+export interface VerificationPolicy {
+  enabled: boolean;
+  mode: VerificationPolicyMode;
+  sampleComparison: boolean;
+  sampleSize: number;
+  checksumValidation: boolean;
+  foreignKeyValidation: boolean;
+  keyCoverageValidation: boolean;
+}
+
+export interface VerificationFinding {
+  id: string;
+  severity: 'mismatch' | 'warning' | 'info';
+  category: 'row_count' | 'key_coverage' | 'foreign_key' | 'checksum' | 'sample_comparison' | 'policy';
+  title: string;
+  detail: string;
+  remediation: string;
+  jobIndex?: number;
+  sourceTable?: string;
+  targetTable?: string;
+  column?: string;
+}
+
+export interface KeyCoverageResult {
+  indexName: string;
+  columns: string[];
+  isPrimary: boolean;
+  mapped: boolean;
+  sourceDistinctCount: number | null;
+  targetDistinctCount: number | null;
+  coveragePercent: number | null;
+  missingKeyCount: number | null;
+  status: 'matched' | 'mismatch' | 'unmapped';
+}
+
+export interface ForeignKeyValidityResult {
+  columnName: string;
+  referencedTable: string;
+  referencedColumn: string;
+  orphanCount: number;
+  valid: boolean;
+}
+
+export interface ChecksumComparisonResult {
+  status: 'matched' | 'mismatch' | 'skipped';
+  algorithm: 'sha256-xor-128';
+  sourceChecksum: string | null;
+  targetChecksum: string | null;
+  note?: string;
+}
+
+export interface SampleComparisonResult {
+  status: 'matched' | 'mismatch' | 'skipped';
+  sampleSizeRequested: number;
+  sampledRows: number;
+  matchedRows: number;
+  missingInTarget: number;
+  mismatchedRows: number;
+  mismatchedColumns: Array<{column: string; mismatchCount: number}>;
+  note?: string;
+}
+
+export interface TableVerificationReport {
+  jobIndex: number;
+  sourceTable: string;
+  targetTable: string;
+  rowCounts: {
+    sourceRows: number;
+    expectedSourceRows: number;
+    targetRows: number;
+    insertedRows: number;
+    skippedRows: number;
+    failedRows: number;
+    updatedRows: number;
+    rowDelta: number;
+  };
+  keyCoverage: KeyCoverageResult[];
+  foreignKeyValidity: ForeignKeyValidityResult[];
+  checksum: ChecksumComparisonResult;
+  sampleComparison: SampleComparisonResult;
+  status: 'matched' | 'drift_detected';
+}
+
+export type VerificationReportStatus =
+  | 'passed'
+  | 'drift_detected'
+  | 'awaiting_approval'
+  | 'approved'
+  | 'failed'
+  | 'skipped';
+
+export interface VerificationReport {
+  generatedAt: string;
+  readOnly: true;
+  policy: VerificationPolicy;
+  status: VerificationReportStatus;
+  mismatchFingerprint: string;
+  approvedAt?: string;
+  summary: {
+    mismatch: number;
+    warning: number;
+    info: number;
+    tablesVerified: number;
+    tablesMatched: number;
+    tablesWithDrift: number;
+  };
+  tables: TableVerificationReport[];
+  findings: VerificationFinding[];
+}

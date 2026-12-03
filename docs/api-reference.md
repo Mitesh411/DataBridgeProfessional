@@ -25,6 +25,9 @@ The [OpenAPI 3.1 specification](openapi.yaml) is the authoritative machine-reada
 | `POST` | `/api/migration-jobs/{id}/pause` | Request a pause |
 | `POST` | `/api/migration-jobs/{id}/cancel` | Request cancellation |
 | `POST` | `/api/migration-jobs/{id}/resume` | Revalidate and resume a paused or failed job |
+| `GET` | `/api/migration-jobs/{id}/verification` | Retrieve or download (`?download=1`) the post-transfer verification report |
+| `POST` | `/api/migration-jobs/{id}/verify` | Run or re-run read-only post-transfer data quality verification |
+| `POST` | `/api/migration-jobs/{id}/approve-verification` | Approve verification drift and mark an awaiting job Completed |
 | `GET` | `/api/metrics` | Export Prometheus text-format metrics |
 | `GET` | `/api/audit-export` | Download the audit event export |
 
@@ -39,6 +42,8 @@ Connection testing and metadata discovery support MySQL, MariaDB, PostgreSQL, an
 - `/api/mapped-transfer` returns `202 Accepted` with a job ID; poll the job endpoint for progress.
 - Jobs use MySQL primary-key keyset pagination and pause/cancel at committed batch boundaries.
 - Public job responses omit encrypted configuration, credentials, mapping literals, and raw checkpoint keys.
+- Post-transfer data quality verification reconciles source/target row counts, inserted/skipped/failed/updated outcomes, primary/unique-key coverage, foreign-key validity, aggregate SHA-256 XOR checksums, and optional sampled-row comparison (up to 500 rows) without exposing raw row values or literals.
+- Configurable verification policies (`advisory`, `require-approval`, `block-completion`) control whether drift completes with warnings, pauses in `AwaitingApproval` until an operator approves the current `mismatchFingerprint`, or blocks completion (`Failed`).
 - The default batch size is 500 and the API caps it at 2,000 rows.
 
 ## Security limitations

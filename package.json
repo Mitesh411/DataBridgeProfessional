@@ -13,7 +13,7 @@
     "start": "node build/server/backend/server.js",
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit",
-    "test": "tsx --test migrationJobStore.test.ts backend/server.test.ts backend/preflight.test.ts backend/database.test.ts src/mappingIntelligence.test.ts"
+    "test": "tsx --test migrationJobStore.test.ts backend/server.test.ts backend/preflight.test.ts backend/verification.test.ts backend/database.test.ts src/mappingIntelligence.test.ts"
   },
   "dependencies": {
     "dotenv": "^18.0.10",

@@ -29,6 +29,7 @@ Enable teams to complete a verified data migration with less manual SQL, lower o
 - Foreign-key dependency checks and duplicate-key handling.
 - Batched inserts, server-owned resumable jobs, checkpoints, audit events, and metrics.
 - Read-only preflight with schema, mapping, uniqueness, dependency, and transfer-estimate findings.
+- Post-transfer data quality verification with row-count reconciliation, key coverage, foreign-key validity, aggregate checksums, optional sampled-row comparison, downloadable JSON reports, and configurable drift policies (`advisory`, `require-approval`, `block-completion`).
 - Multi-engine connection and discovery scaffolding with explicit unsupported-transfer guards.
 - Existing architecture and API documentation.
 
@@ -43,12 +44,11 @@ Enable teams to complete a verified data migration with less manual SQL, lower o
    - Jobs now expose server-side progress, checkpoints, pause/cancel/resume controls, and run history.
    - The JSON job store is single-process only and is not suitable for multiple backend replicas.
    - A crash between target commit and checkpoint persistence can replay the last batch; recovery needs stronger idempotency guarantees.
-   - Post-transfer data reconciliation is not yet available.
 
 3. **Insufficient validation and testing**
    - Read-only preflight now checks schema/mapping compatibility, key conflicts, foreign-key order, and approximate transfer estimates.
    - Table size/row estimates are metadata-based and unique-key checks are bounded; findings can require operator review.
-   - Post-transfer data reconciliation and database-backed integration/end-to-end suites are still missing.
+   - Database-backed integration and end-to-end suites are still missing.
    - Unit tests and build/type validation are configured; production database behavior still needs broader automated coverage.
 
 4. **Weak enterprise operations**
@@ -86,22 +86,9 @@ Enable teams to complete a verified data migration with less manual SQL, lower o
 
 **Target horizon:** 0-6 weeks
 
-### ~~0.1 Remove Unsafe and Unused Scaffolding~~
-
-~~- Remove or clearly scope unused Gemini dependencies and environment references until an AI feature is implemented.~~
-~~- Remove unused `ConnectionDetails` and `TableItem` interfaces if they remain unreferenced.~~
-~~- Replace placeholder application metadata and generic page titles.~~
-~~- Add repository conventions for environment secrets and sample configuration.~~
-
-~~**Exit criteria**~~
-
-~~- No unused AI or secret scaffolding is misleading users.~~
-~~- Production and development configuration are clearly separated.~~
-~~- Repository documentation matches implemented features.~~
-
 ### 0.2 Establish Test Baseline
 
-- Node's test runner and `tsx` cover job persistence, API health/CORS behavior, preflight, database helpers, and mapping intelligence.
+- Node's test runner and `tsx` cover job persistence, API health/CORS behavior, preflight, verification, database helpers, and mapping intelligence.
 - Add focused frontend component tests, disposable-database integration coverage, and browser end-to-end coverage.
 - Add automated CI checks for type checking, tests, builds, and dependency auditing.
 
@@ -110,20 +97,6 @@ Enable teams to complete a verified data migration with less manual SQL, lower o
 - Critical behavior has focused unit coverage; real database and browser workflows remain unverified automatically.
 - Add CI enforcement for the configured type-check, test, and build commands.
 - A local and CI test procedure is documented.
-
-### ~~0.3 Introduce a Production Backend~~
-
-~~- Port Vite middleware logic to a standalone Express, Fastify, or equivalent service.~~
-~~- Split API, database, job, and credential responsibilities into clear modules.~~
-~~- Add health, readiness, and liveness endpoints.~~
-~~- Support deployed frontend and backend configurations.~~
-~~- Document local development and production deployment separately.~~
-
-~~**Exit criteria**~~
-
-~~- A deployable backend runs outside Vite development mode.~~
-~~- API contracts are generated or documented from types.~~
-~~- Container and deployment assets are available.~~
 
 ## Phase 1: Security and Migration Reliability
 
@@ -152,87 +125,9 @@ Enable teams to complete a verified data migration with less manual SQL, lower o
 - Support certificate and SSH configuration for enterprise networks.
 - Mask secrets in logs, exports, and API responses.
 
-### ~~1.3 Real Job Execution Model~~
-
-~~- Add persistent migration jobs and run states:~~
-~~  - Draft~~
-~~  - Validating~~
-~~  - Ready~~
-~~  - Queued~~
-~~  - Running~~
-~~  - Paused~~
-~~  - Failed~~
-~~  - Completed~~
-~~  - Cancelled~~
-~~- Add server-side cancellation and pause support.~~
-~~- Store checkpoints per table and job.~~
-~~- Add resumable offset or primary-key keyset pagination.~~
-~~- Make retry and rerun behavior explicit and idempotent.~~
-~~- Separate transfer execution from the browser request lifetime.~~
-
-~~**Success metrics**~~
-
-~~- Transfers survive backend restart or network interruption.~~
-~~- Operators can resume or retry without duplicate application where constraints allow.~~
-~~- Failed jobs retain the exact checkpoint and failure reason.~~
-
-### ~~1.4 Observability and Audit~~
-
-~~- Emit structured logs for connection, validation, job, table, and row-level outcomes.~~
-~~- Track source and target row counts, throughput, duration, failures, and skipped rows.~~
-~~- Add durable audit events for configuration changes and run actions.~~
-~~- Add metrics and alert hooks for Prometheus, OpenTelemetry, or the hosting platform.~~
-~~- Provide exportable audit summaries.~~
-
 ## Phase 2: Migration Confidence
 
 **Target horizon:** 14-24 weeks
-
-### ~~2.1 Dry Runs and Preflight Checks~~
-
-~~- Add read-only dry-run mode.~~
-~~- Detect missing source or target tables.~~
-~~- Detect missing, extra, incompatible, nullable, and default-mismatched columns.~~
-~~- Detect primary and unique-key conflicts.~~
-~~- Detect foreign-key cycles and incompatible job order.~~
-~~- Estimate transfer size and runtime.~~
-~~- Produce actionable blocking and warning findings.~~
-
-~~**Acceptance criteria**~~
-
-~~- A run cannot execute known-blocking findings unless explicitly approved.~~
-~~- Preflight report includes source/target evidence and remediation guidance.~~
-
-### ~~2.2 Schema Diff and Mapping Intelligence~~
-
-~~Implemented deterministic foundations:~~
-
-~~- Generate source/target schema diffs for added, removed, and changed columns.~~
-~~- Suggest mappings from names, type families, comments, primary keys, and foreign keys.~~
-~~- Display confidence, evidence, and `none`/`review`/`blocking` conversion risk.~~
-~~- Require explicit accept/reject decisions and support bulk acceptance.~~
-~~- Support bulk rejection and per-suggestion decisions.~~
-~~- Persist operator-approved mappings only for an exact, opt-in source/target engine/database/table scope.~~
-~~- Keep deterministic suggestions separate from AI; learned decisions never execute writes or bypass preflight validation.~~
-
-### 2.3 Data Quality Verification
-
-- Add post-transfer reconciliation:
-  - Source row count
-  - Target row count
-  - Inserted, skipped, failed, and updated rows
-  - Primary and unique-key coverage
-  - Foreign-key validity
-  - Aggregate checksum or hash validation
-- Add optional sampled-row comparison.
-- Report drift and unresolved mismatches.
-- Add configurable verification policies that block completion or require approval.
-
-**Success metrics**
-
-- Fewer duplicate, orphaned, or missing rows.
-- Operators can prove transfer completeness.
-- Mapping defects are detected before irreversible execution.
 
 ### 2.4 Persistent Projects and Run History
 
@@ -390,13 +285,12 @@ Remaining work:
 
 ## 7. Current Delivery Backlog
 
-This backlog is a current gap list; foundational items already delivered in Phases 0-2 are tracked as completed above.
+This backlog is a current gap list; foundational items already delivered in Phases 0-2 are tracked as completed below.
 
 1. Complete test-baseline coverage with disposable-database integration tests, browser tests, and CI enforcement.
 2. Add authentication, authorization, managed credential references, and verified database TLS before public deployment.
-3. Implement post-transfer reconciliation and downloadable run-level verification results.
-4. Replace or evolve single-process JSON persistence before multi-instance operation.
-5. Complete PostgreSQL and SQL Server transfer/preflight adapters before claiming multi-engine execution.
+3. Replace or evolve single-process JSON persistence before multi-instance operation.
+4. Complete PostgreSQL and SQL Server transfer/preflight adapters before claiming multi-engine execution.
 
 ## 8. Key Risks and Mitigations
 
@@ -445,8 +339,114 @@ Public production exposure remains blocked until at least these gaps are address
 - External credential references
 - Verified database TLS and credential transport controls
 - Project-level authorization and request protections
-- Post-transfer reconciliation
 - Multi-instance-safe persistent job storage, if horizontal scaling is required
 - Integration and end-to-end test coverage for production database workflows
 
-The standalone backend, server-owned jobs, preflight, audit events, metrics, and container documentation already exist. AI mapping remains optional and secondary to deterministic validation and operator approval.
+The standalone backend, server-owned jobs, preflight, post-transfer data quality verification, audit events, metrics, and container documentation already exist. AI mapping remains optional and secondary to deterministic validation and operator approval.
+
+## 11. Completed Roadmap Tasks
+
+### ~~0.1 Remove Unsafe and Unused Scaffolding~~
+
+~~- Remove or clearly scope unused Gemini dependencies and environment references until an AI feature is implemented.~~
+~~- Remove unused `ConnectionDetails` and `TableItem` interfaces if they remain unreferenced.~~
+~~- Replace placeholder application metadata and generic page titles.~~
+~~- Add repository conventions for environment secrets and sample configuration.~~
+
+~~**Exit criteria**~~
+
+~~- No unused AI or secret scaffolding is misleading users.~~
+~~- Production and development configuration are clearly separated.~~
+~~- Repository documentation matches implemented features.~~
+
+### ~~0.3 Introduce a Production Backend~~
+
+~~- Port Vite middleware logic to a standalone Express, Fastify, or equivalent service.~~
+~~- Split API, database, job, and credential responsibilities into clear modules.~~
+~~- Add health, readiness, and liveness endpoints.~~
+~~- Support deployed frontend and backend configurations.~~
+~~- Document local development and production deployment separately.~~
+
+~~**Exit criteria**~~
+
+~~- A deployable backend runs outside Vite development mode.~~
+~~- API contracts are generated or documented from types.~~
+~~- Container and deployment assets are available.~~
+
+### ~~1.3 Real Job Execution Model~~
+
+~~- Add persistent migration jobs and run states:~~
+~~  - Draft~~
+~~  - Validating~~
+~~  - Ready~~
+~~  - Queued~~
+~~  - Running~~
+~~  - Paused~~
+~~  - Failed~~
+~~  - Completed~~
+~~  - Cancelled~~
+~~- Add server-side cancellation and pause support.~~
+~~- Store checkpoints per table and job.~~
+~~- Add resumable offset or primary-key keyset pagination.~~
+~~- Make retry and rerun behavior explicit and idempotent.~~
+~~- Separate transfer execution from the browser request lifetime.~~
+
+~~**Success metrics**~~
+
+~~- Transfers survive backend restart or network interruption.~~
+~~- Operators can resume or retry without duplicate application where constraints allow.~~
+~~- Failed jobs retain the exact checkpoint and failure reason.~~
+
+### ~~1.4 Observability and Audit~~
+
+~~- Emit structured logs for connection, validation, job, table, and row-level outcomes.~~
+~~- Track source and target row counts, throughput, duration, failures, and skipped rows.~~
+~~- Add durable audit events for configuration changes and run actions.~~
+~~- Add metrics and alert hooks for Prometheus, OpenTelemetry, or the hosting platform.~~
+~~- Provide exportable audit summaries.~~
+
+### ~~2.1 Dry Runs and Preflight Checks~~
+
+~~- Add read-only dry-run mode.~~
+~~- Detect missing source or target tables.~~
+~~- Detect missing, extra, incompatible, nullable, and default-mismatched columns.~~
+~~- Detect primary and unique-key conflicts.~~
+~~- Detect foreign-key cycles and incompatible job order.~~
+~~- Estimate transfer size and runtime.~~
+~~- Produce actionable blocking and warning findings.~~
+
+~~**Acceptance criteria**~~
+
+~~- A run cannot execute known-blocking findings unless explicitly approved.~~
+~~- Preflight report includes source/target evidence and remediation guidance.~~
+
+### ~~2.2 Schema Diff and Mapping Intelligence~~
+
+~~Implemented deterministic foundations:~~
+
+~~- Generate source/target schema diffs for added, removed, and changed columns.~~
+~~- Suggest mappings from names, type families, comments, primary keys, and foreign keys.~~
+~~- Display confidence, evidence, and `none`/`review`/`blocking` conversion risk.~~
+~~- Require explicit accept/reject decisions and support bulk acceptance.~~
+~~- Support bulk rejection and per-suggestion decisions.~~
+~~- Persist operator-approved mappings only for an exact, opt-in source/target engine/database/table scope.~~
+~~- Keep deterministic suggestions separate from AI; learned decisions never execute writes or bypass preflight validation.~~
+
+### ~~2.3 Data Quality Verification~~
+
+~~- Add post-transfer reconciliation:~~
+~~  - Source row count~~
+~~  - Target row count~~
+~~  - Inserted, skipped, failed, and updated rows~~
+~~  - Primary and unique-key coverage~~
+~~  - Foreign-key validity~~
+~~  - Aggregate checksum or hash validation~~
+~~- Add optional sampled-row comparison.~~
+~~- Report drift and unresolved mismatches.~~
+~~- Add configurable verification policies that block completion or require approval.~~
+
+~~**Success metrics**~~
+
+~~- Fewer duplicate, orphaned, or missing rows.~~
+~~- Operators can prove transfer completeness.~~
+~~- Mapping defects are detected before irreversible execution.~~

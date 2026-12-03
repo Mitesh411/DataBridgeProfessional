@@ -4,6 +4,7 @@ import sql from 'mssql';
 import mysql, {type ResultSetHeader, type RowDataPacket} from 'mysql2/promise';
 import {connectToDatabase, getPrimaryKeyColumns, quoteMysqlIdent, withMysqlConnection} from './database.js';
 import {inspectTransferPlan} from './preflight.js';
+import {defaultVerificationPolicy, parseVerificationPolicy, verifyMigrationJob} from './verification.js';
 import {
   createJob,
   decryptCheckpointKey,
@@ -309,6 +310,8 @@ async function runSingleTransferJob(
     sourceRows,
     insertedRows: inserted,
     skippedRows: skipped,
+    failedRows: 0,
+    updatedRows: 0,
     durationMs: Date.now() - startedAt,
   };
 }
@@ -421,6 +424,75 @@ async function executeMigrationJob(id: string): Promise<void> {
       });
       return;
     }
+    const verificationPolicy = finalControl.verificationPolicy ?? defaultVerificationPolicy();
+    if (verificationPolicy.enabled) {
+      await updateJob(id, 'job_verifying', {state: 'Verifying', mode: verificationPolicy.mode}, (record) => {
+        record.state = 'Verifying';
+      });
+      const {report, nextJobState, errorMessage} = await verifyMigrationJob(
+        sourceConn,
+        destConn,
+        source.database,
+        destination.database,
+        transferJobs,
+        finalControl.results,
+        finalControl.onDuplicate,
+        verificationPolicy,
+      );
+      if (nextJobState === 'Completed') {
+        await updateJob(
+          id,
+          'job_completed',
+          {
+            state: 'Completed',
+            verificationStatus: report.status,
+            verificationMismatches: report.summary.mismatch,
+            verificationWarnings: report.summary.warning,
+          },
+          (record) => {
+            record.verification = report;
+            record.state = 'Completed';
+            record.completedAt = new Date().toISOString();
+            record.error = undefined;
+          },
+        );
+      } else if (nextJobState === 'AwaitingApproval') {
+        await updateJob(
+          id,
+          'job_verification_awaiting_approval',
+          {
+            state: 'AwaitingApproval',
+            verificationStatus: report.status,
+            verificationMismatches: report.summary.mismatch,
+            verificationWarnings: report.summary.warning,
+          },
+          (record) => {
+            record.verification = report;
+            record.state = 'AwaitingApproval';
+            record.error = undefined;
+          },
+        );
+      } else {
+        await updateJob(
+          id,
+          'job_verification_blocked',
+          {
+            state: 'Failed',
+            verificationStatus: report.status,
+            verificationMismatches: report.summary.mismatch,
+            verificationWarnings: report.summary.warning,
+          },
+          (record) => {
+            record.verification = report;
+            record.state = 'Failed';
+            record.error = errorMessage ?? 'Data quality verification blocked completion.';
+            record.completedAt = new Date().toISOString();
+          },
+        );
+      }
+      return;
+    }
+
     await updateJob(id, 'job_completed', {state: 'Completed'}, (record) => {
       record.state = 'Completed';
       record.completedAt = new Date().toISOString();
@@ -525,10 +597,11 @@ export function createApiMiddleware() {
     if (req.method === 'GET' && url === '/api/metrics') {
       try {
         const jobs = await listJobs();
-        const states = ['Queued', 'Running', 'Paused', 'Failed', 'Completed', 'Cancelled'] as const;
+        const states = ['Queued', 'Running', 'Verifying', 'AwaitingApproval', 'Paused', 'Failed', 'Completed', 'Cancelled'] as const;
         const totalSourceRows = jobs.reduce((sum, job) => sum + job.results.reduce((rows, result) => rows + result.sourceRows, 0), 0);
         const totalDurationSeconds = jobs.reduce((sum, job) => sum + job.results.reduce((duration, result) => duration + result.durationMs, 0), 0) / 1000;
         const throughput = totalDurationSeconds > 0 ? totalSourceRows / totalDurationSeconds : 0;
+        const totalVerificationMismatches = jobs.reduce((sum, job) => sum + (job.verification?.summary.mismatch ?? 0), 0);
         const lines = [
           '# HELP databridge_migration_jobs Number of migration jobs by state.',
           '# TYPE databridge_migration_jobs gauge',
@@ -541,6 +614,9 @@ export function createApiMiddleware() {
           `databridge_migration_rows_total{kind="processed"} ${jobs.reduce((sum, job) => sum + job.processedRows, 0)}`,
           `databridge_migration_rows_total{kind="inserted"} ${jobs.reduce((sum, job) => sum + job.insertedRows, 0)}`,
           `databridge_migration_rows_total{kind="skipped"} ${jobs.reduce((sum, job) => sum + job.skippedRows, 0)}`,
+          '# HELP databridge_migration_verification_mismatches_total Post-transfer verification mismatches detected across jobs.',
+          '# TYPE databridge_migration_verification_mismatches_total counter',
+          `databridge_migration_verification_mismatches_total ${totalVerificationMismatches}`,
           '# HELP databridge_migration_throughput_rows_per_second Average source rows processed per second across completed table jobs.',
           '# TYPE databridge_migration_throughput_rows_per_second gauge',
           `databridge_migration_throughput_rows_per_second ${throughput.toFixed(3)}`,
@@ -592,6 +668,173 @@ export function createApiMiddleware() {
       return;
     }
 
+    const verificationExportMatch = url.match(/^\/api\/migration-jobs\/([0-9a-f-]{36})\/verification$/i);
+    if (req.method === 'GET' && verificationExportMatch) {
+      try {
+        const job = await getJob(verificationExportMatch[1]);
+        if (!job) {
+          sendJson(res, 404, {ok: false, message: 'Migration job was not found.'});
+          return;
+        }
+        if (!job.verification) {
+          sendJson(res, 404, {ok: false, message: 'No verification report is available for this job yet.'});
+          return;
+        }
+        const query = (req.url ?? '').split('?')[1] ?? '';
+        const isDownload = new URLSearchParams(query).get('download') === '1';
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        if (isDownload) {
+          res.setHeader('Content-Disposition', `attachment; filename="databridge-verification-${job.id}.json"`);
+        }
+        res.end(JSON.stringify({ok: true, jobId: job.id, state: job.state, verification: job.verification}, null, 2));
+      } catch (error) {
+        sendJson(res, 500, {ok: false, message: mysqlErrorMessage(error)});
+      }
+      return;
+    }
+
+    const verificationActionMatch = url.match(/^\/api\/migration-jobs\/([0-9a-f-]{36})\/(verify|approve-verification)$/i);
+    if (req.method === 'POST' && verificationActionMatch) {
+      try {
+        const [, id, rawAction] = verificationActionMatch;
+        const action = rawAction.toLowerCase();
+        const body = await readJsonBody(req);
+        const job = await getJob(id);
+        if (!job) {
+          sendJson(res, 404, {ok: false, message: 'Migration job was not found.'});
+          return;
+        }
+
+        if (action === 'approve-verification') {
+          if (job.state !== 'AwaitingApproval' || !job.verification) {
+            sendJson(res, 409, {
+              ok: false,
+              message: `Cannot approve verification for a job in ${job.state} state.`,
+            });
+            return;
+          }
+          const approvedFingerprint =
+            typeof body.approvedMismatchFingerprint === 'string' ? body.approvedMismatchFingerprint : '';
+          if (!approvedFingerprint || approvedFingerprint !== job.verification.mismatchFingerprint) {
+            sendJson(res, 409, {
+              ok: false,
+              message: 'Approval fingerprint does not match the current verification report. Review the latest findings before approving.',
+              verification: job.verification,
+            });
+            return;
+          }
+          const now = new Date().toISOString();
+          const updated = await updateJob(
+            id,
+            'job_verification_approved',
+            {
+              state: 'Completed',
+              mismatchCount: job.verification.summary.mismatch,
+              warningCount: job.verification.summary.warning,
+            },
+            (record) => {
+              if (record.verification) {
+                record.verification.status = 'approved';
+                record.verification.approvedAt = now;
+              }
+              record.state = 'Completed';
+              record.completedAt = now;
+              record.error = undefined;
+            },
+          );
+          sendJson(res, 200, {ok: true, job: publicJob(updated)});
+          return;
+        }
+
+        if (
+          job.state !== 'Completed' &&
+          job.state !== 'AwaitingApproval' &&
+          job.state !== 'Failed'
+        ) {
+          sendJson(res, 409, {
+            ok: false,
+            message: `Cannot run post-transfer verification for a job in ${job.state} state.`,
+          });
+          return;
+        }
+        if (job.results.length === 0) {
+          sendJson(res, 409, {
+            ok: false,
+            message: 'This job has no completed table transfer results to verify.',
+          });
+          return;
+        }
+        const configuration = decryptJobConfiguration(job);
+        if (
+          [configuration.source.engine, configuration.destination.engine].some(
+            (engine) => engine === 'postgresql' || engine === 'sqlserver',
+          )
+        ) {
+          sendJson(res, 501, {
+            ok: false,
+            message: 'PostgreSQL and SQL Server post-transfer verification is not enabled yet.',
+          });
+          return;
+        }
+        const policy = body.verificationPolicy !== undefined
+          ? parseVerificationPolicy({...((body.verificationPolicy as Record<string, unknown>) ?? {}), enabled: true})
+          : {...(job.verificationPolicy ?? defaultVerificationPolicy()), enabled: true};
+
+        let sourceConn: mysql.Connection | undefined;
+        let destConn: mysql.Connection | undefined;
+        try {
+          sourceConn = await connectToDatabase(configuration.source);
+          destConn = await connectToDatabase(configuration.destination);
+          const {report, nextJobState, errorMessage} = await verifyMigrationJob(
+            sourceConn,
+            destConn,
+            configuration.source.database,
+            configuration.destination.database,
+            configuration.jobs,
+            job.results,
+            job.onDuplicate,
+            policy,
+          );
+          const updated = await updateJob(
+            id,
+            'job_reverified',
+            {
+              state: nextJobState,
+              verificationStatus: report.status,
+              verificationMismatches: report.summary.mismatch,
+              verificationWarnings: report.summary.warning,
+            },
+            (record) => {
+              record.verificationPolicy = policy;
+              record.verification = report;
+              record.state = nextJobState;
+              if (nextJobState === 'Completed') {
+                record.completedAt = record.completedAt ?? new Date().toISOString();
+                record.error = undefined;
+              } else if (nextJobState === 'Failed') {
+                record.error = errorMessage ?? 'Data quality verification blocked completion.';
+                record.completedAt = new Date().toISOString();
+              } else {
+                record.error = undefined;
+              }
+            },
+          );
+          sendJson(res, 200, {ok: true, job: publicJob(updated), verification: report});
+        } finally {
+          await destConn?.end().catch((error: unknown) => {
+            console.error(JSON.stringify({timestamp: new Date().toISOString(), level: 'warn', event: 'destination_connection_close_failed', jobId: id, message: mysqlErrorMessage(error)}));
+          });
+          await sourceConn?.end().catch((error: unknown) => {
+            console.error(JSON.stringify({timestamp: new Date().toISOString(), level: 'warn', event: 'source_connection_close_failed', jobId: id, message: mysqlErrorMessage(error)}));
+          });
+        }
+      } catch (error) {
+        sendJson(res, 500, {ok: false, message: mysqlErrorMessage(error)});
+      }
+      return;
+    }
+
     const controlMatch = url.match(/^\/api\/migration-jobs\/([0-9a-f-]{36})\/(pause|cancel|resume)$/i);
     if (req.method === 'POST' && controlMatch) {
       try {
@@ -616,7 +859,7 @@ export function createApiMiddleware() {
           return;
         }
         if (action === 'cancel') {
-          if (job.state !== 'Running' && job.state !== 'Queued' && job.state !== 'Paused') {
+          if (job.state !== 'Running' && job.state !== 'Queued' && job.state !== 'Paused' && job.state !== 'AwaitingApproval') {
             sendJson(res, 409, {ok: false, message: `Cannot cancel a job in ${job.state} state.`});
             return;
           }
@@ -1159,11 +1402,13 @@ export function createApiMiddleware() {
         let batchSize = Number(body.batchSize);
         if (!Number.isFinite(batchSize) || batchSize < 1) batchSize = 500;
         batchSize = Math.min(Math.floor(batchSize), 2000);
+        const verificationPolicy = parseVerificationPolicy(body.verificationPolicy);
         const job = await createJob({
           configurationEncrypted: encryptJobConfiguration(configuration),
           jobCount: configuration.jobs.length,
           batchSize,
           onDuplicate,
+          verificationPolicy,
         });
         await recordAudit('migration_configuration_saved', {
           sourceHost: configuration.source.host,
@@ -1173,6 +1418,8 @@ export function createApiMiddleware() {
           jobCount: configuration.jobs.length,
           batchSize,
           duplicatePolicy: onDuplicate,
+          verificationEnabled: verificationPolicy.enabled,
+          verificationMode: verificationPolicy.mode,
           blockingFindingsApproved: preflight.summary.blocking > 0 && approvalMatches,
           blockingFindingCount: preflight.summary.blocking,
         }, job.id);

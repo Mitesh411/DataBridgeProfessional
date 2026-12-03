@@ -376,6 +376,136 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/InternalError'
+  /api/migration-jobs/{id}/verification:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    get:
+      tags: [Migration jobs]
+      summary: Retrieve or download a job's post-transfer verification report
+      operationId: getMigrationJobVerification
+      parameters:
+        - name: download
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: ['1']
+      responses:
+        '200':
+          description: Verification report retrieved.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, jobId, state, verification]
+                properties:
+                  ok:
+                    const: true
+                  jobId:
+                    type: string
+                    format: uuid
+                  state:
+                    $ref: '#/components/schemas/JobState'
+                  verification:
+                    $ref: '#/components/schemas/VerificationReport'
+        '404':
+          description: Job or verification report was not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/migration-jobs/{id}/verify:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    post:
+      tags: [Migration jobs]
+      summary: Run or re-run read-only post-transfer data quality verification
+      operationId: verifyMigrationJob
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                verificationPolicy:
+                  $ref: '#/components/schemas/VerificationPolicy'
+      responses:
+        '200':
+          description: Verification completed and persisted on the job.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, job, verification]
+                properties:
+                  ok:
+                    const: true
+                  job:
+                    $ref: '#/components/schemas/MigrationJob'
+                  verification:
+                    $ref: '#/components/schemas/VerificationReport'
+        '404':
+          description: No job with this identifier exists.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Job state or missing transfer results prevent verification.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '501':
+          description: Verification is not implemented for the job's database engine.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/migration-jobs/{id}/approve-verification:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    post:
+      tags: [Migration jobs]
+      summary: Approve post-transfer verification drift and mark an awaiting job Completed
+      operationId: approveMigrationJobVerification
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approvedMismatchFingerprint]
+              properties:
+                approvedMismatchFingerprint:
+                  type: string
+                  description: Must match the mismatchFingerprint on the job's current verification report.
+      responses:
+        '200':
+          description: Verification drift approved and job marked Completed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobActionResponse'
+        '404':
+          description: No job with this identifier exists.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Job is not awaiting verification approval or fingerprint is stale.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /api/migration-jobs/{id}/pause:
     parameters:
       - $ref: '#/components/parameters/JobId'
@@ -674,6 +804,10 @@ components:
         onDuplicate:
           type: string
           enum: [error, ignore]
+        verificationPolicy:
+          $ref: '#/components/schemas/VerificationPolicy'
+        verification:
+          $ref: '#/components/schemas/VerificationReport'
           default: error
     MappedTransferRequest:
       allOf:
@@ -691,12 +825,18 @@ components:
             approvedBlockingFingerprint:
               type: string
               description: Must match the blockingFingerprint from the current preflight report.
+            verificationPolicy:
+              $ref: '#/components/schemas/VerificationPolicy'
     ResumeRequest:
       type: object
       properties:
         onDuplicate:
           type: string
           enum: [error, ignore]
+        verificationPolicy:
+          $ref: '#/components/schemas/VerificationPolicy'
+        verification:
+          $ref: '#/components/schemas/VerificationReport'
           default: error
         allowBlockingFindings:
           type: boolean
@@ -798,7 +938,103 @@ components:
             $ref: '#/components/schemas/PreflightFinding'
     JobState:
       type: string
-      enum: [Draft, Validating, Ready, Queued, Running, Paused, Failed, Completed, Cancelled]
+      enum: [Draft, Validating, Ready, Queued, Running, Verifying, AwaitingApproval, Paused, Failed, Completed, Cancelled]
+    VerificationPolicy:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+          default: true
+        mode:
+          type: string
+          enum: [advisory, require-approval, block-completion]
+          default: advisory
+        sampleComparison:
+          type: boolean
+          default: false
+        sampleSize:
+          type: integer
+          minimum: 0
+          maximum: 500
+          default: 25
+        checksumValidation:
+          type: boolean
+          default: true
+        foreignKeyValidation:
+          type: boolean
+          default: true
+        keyCoverageValidation:
+          type: boolean
+          default: true
+    VerificationFinding:
+      type: object
+      required: [id, severity, category, title, detail, remediation]
+      properties:
+        id:
+          type: string
+        severity:
+          type: string
+          enum: [mismatch, warning, info]
+        category:
+          type: string
+          enum: [row_count, key_coverage, foreign_key, checksum, sample_comparison, policy]
+        title:
+          type: string
+        detail:
+          type: string
+        remediation:
+          type: string
+        jobIndex:
+          type: integer
+        sourceTable:
+          type: string
+        targetTable:
+          type: string
+        column:
+          type: string
+    VerificationReport:
+      type: object
+      required: [generatedAt, readOnly, policy, status, mismatchFingerprint, summary, tables, findings]
+      properties:
+        generatedAt:
+          type: string
+          format: date-time
+        readOnly:
+          const: true
+        policy:
+          $ref: '#/components/schemas/VerificationPolicy'
+        status:
+          type: string
+          enum: [passed, drift_detected, awaiting_approval, approved, failed, skipped]
+        mismatchFingerprint:
+          type: string
+        approvedAt:
+          type: string
+          format: date-time
+        summary:
+          type: object
+          required: [mismatch, warning, info, tablesVerified, tablesMatched, tablesWithDrift]
+          properties:
+            mismatch:
+              type: integer
+            warning:
+              type: integer
+            info:
+              type: integer
+            tablesVerified:
+              type: integer
+            tablesMatched:
+              type: integer
+            tablesWithDrift:
+              type: integer
+        tables:
+          type: array
+          items:
+            type: object
+        findings:
+          type: array
+          items:
+            $ref: '#/components/schemas/VerificationFinding'
     JobResult:
       type: object
       required: [jobIndex, sourceTable, targetTable, sourceRows, insertedRows, skippedRows, durationMs]
@@ -814,6 +1050,10 @@ components:
         insertedRows:
           type: integer
         skippedRows:
+          type: integer
+        failedRows:
+          type: integer
+        updatedRows:
           type: integer
         durationMs:
           type: number
@@ -859,6 +1099,10 @@ components:
         onDuplicate:
           type: string
           enum: [error, ignore]
+        verificationPolicy:
+          $ref: '#/components/schemas/VerificationPolicy'
+        verification:
+          $ref: '#/components/schemas/VerificationReport'
         totalRows:
           type: integer
         processedRows:

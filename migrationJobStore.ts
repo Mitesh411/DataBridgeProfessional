@@ -1,6 +1,7 @@
 import {createCipheriv, createDecipheriv, randomBytes, randomUUID} from 'node:crypto';
 import {mkdir, readFile, rename, writeFile} from 'node:fs/promises';
 import path from 'node:path';
+import type {VerificationPolicy, VerificationReport} from './backend/verification.js';
 
 export type TransferJob = {
   sourceTable: string;
@@ -26,6 +27,8 @@ export type JobState =
   | 'Ready'
   | 'Queued'
   | 'Running'
+  | 'Verifying'
+  | 'AwaitingApproval'
   | 'Paused'
   | 'Failed'
   | 'Completed'
@@ -38,6 +41,8 @@ export type JobResult = {
   sourceRows: number;
   insertedRows: number;
   skippedRows: number;
+  failedRows?: number;
+  updatedRows?: number;
   durationMs: number;
 };
 
@@ -52,6 +57,8 @@ export type MigrationJobRecord = {
   jobCount: number;
   batchSize: number;
   onDuplicate: 'error' | 'ignore';
+  verificationPolicy?: VerificationPolicy;
+  verification?: VerificationReport;
   totalRows: number;
   processedRows: number;
   insertedRows: number;
@@ -159,7 +166,7 @@ async function ensureInitialized(): Promise<void> {
       const now = new Date().toISOString();
       const interruptedJobs: MigrationJobRecord[] = [];
       for (const job of store.jobs) {
-        if (job.state === 'Running' || job.state === 'Queued' || job.state === 'Validating') {
+        if (job.state === 'Running' || job.state === 'Queued' || job.state === 'Validating' || job.state === 'Verifying') {
           job.state = 'Failed';
           job.error = 'The server restarted while this job was active. Resume it after reviewing the last committed checkpoint.';
           job.updatedAt = now;
