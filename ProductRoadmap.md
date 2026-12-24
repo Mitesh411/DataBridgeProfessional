@@ -30,6 +30,8 @@ Enable teams to complete a verified data migration with less manual SQL, lower o
 - Batched inserts, server-owned resumable jobs, checkpoints, audit events, and metrics.
 - Read-only preflight with schema, mapping, uniqueness, dependency, and transfer-estimate findings.
 - Post-transfer data quality verification with row-count reconciliation, key coverage, foreign-key validity, aggregate checksums, optional sampled-row comparison, downloadable JSON reports, and configurable drift policies (`advisory`, `require-approval`, `block-completion`).
+- Role-based bearer-token API access with approver-only overrides, actor-attributed audit events, origin/content-type checks, rate limiting, a database host allow-list, and verified database TLS by default.
+- Crash recovery that detects in-doubt batches and replays them idempotently where the target has a unique key.
 - Multi-engine connection and discovery scaffolding with explicit unsupported-transfer guards.
 - Existing architecture and API documentation.
 
@@ -561,8 +563,10 @@ This backlog is the prioritized gap list for the next two quarters, ordered by c
 The current architecture is:
 
 ```text
-React SPA -> Vite adapter or standalone Express API
-  -> shared API routes -> preflight and job worker
+React SPA (session-scoped bearer token) -> Vite adapter or standalone Express API
+  -> origin, token, role, and rate-limit gate
+  -> shared API routes -> preflight, verification, and job worker
+  -> allow-listed database hosts over verified TLS
   -> MySQL/MariaDB transfer and single-process JSON job store
 ```
 
@@ -570,7 +574,7 @@ Future production architecture should add:
 
 ```text
 React SPA
-  -> Authenticated API boundary
+  -> SSO-authenticated API boundary (static-token RBAC exists today)
   -> Migration Orchestrator
   -> Project and Run Store
   -> Validation Engine

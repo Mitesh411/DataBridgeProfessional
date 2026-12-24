@@ -14,8 +14,10 @@ This index describes the current implementation. The root [README](../README.md)
 
 ## Development and operations
 
-- [Development guide](development-guide.md) - setup, scripts, and test workflow.
+- [Development guide](development-guide.md) - setup (including API tokens and database TLS), scripts, and test workflow.
 - [Operations guide](operations.md) - configuration, deployments, health checks, and operational limits.
 - [Repository structure](folder-structure.md) - source, tests, and configuration layout.
-- [Security posture notes](stride-analysis-report.md) - implementation facts and known security boundaries; not a penetration-test report.
+- [Security posture notes](stride-analysis-report.md) - authentication/RBAC, transport, and request controls plus known security boundaries; not a penetration-test report.
+- [Code review and security audit](../CODE_REVIEW_AUDIT_REPORT.md) - audit findings and their remediation status.
+- [Dead code cleanup record](../DEADCODE.md) - scaffolding removed for roadmap item 0.1 and its follow-up.
 - [Product roadmap](../ProductRoadmap.md) - completed foundations and remaining product work.

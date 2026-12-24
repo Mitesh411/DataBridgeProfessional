@@ -1,6 +1,6 @@
 # DataBridge Professional
 
-DataBridge Professional is a React and Node.js migration workspace for configuring MySQL/MariaDB data transfers. It provides a guided four-step UI, server-owned migration jobs, read-only preflight checks, schema diffing, mapping suggestions, and job-level audit and metrics.
+DataBridge Professional is a React and Node.js migration workspace for configuring MySQL/MariaDB data transfers. It provides a guided four-step UI, server-owned migration jobs, read-only preflight checks, schema diffing, mapping suggestions, post-transfer verification, role-based API access, and job-level audit and metrics.
 
 **Audience:** database engineers, migration operators, and developers maintaining the application.
 
@@ -10,11 +10,14 @@ DataBridge Professional is a React and Node.js migration workspace for configuri
 - Source/target table discovery and schema previews.
 - Drag-and-drop and fixed-value column mappings.
 - Deterministic schema diffs and ranked mapping suggestions with confidence and conversion-risk evidence.
-- Individual, bulk, and opt-in project-scoped mapping decisions.
+- Individual, bulk, and opt-in mapping decisions remembered per exact source/target engine, host, database, and table.
 - Read-only preflight reports for missing tables or columns, key conflicts, foreign-key order, type/nullability/default risks, and transfer estimates.
 - Post-transfer data quality verification with row counts, key coverage, foreign-key orphan checks, aggregate SHA-256 XOR checksums, optional sampled-row comparison, downloadable JSON reports, and configurable drift policies (`advisory`, `require-approval`, `block-completion`).
 - Server-owned MySQL/MariaDB jobs with batched inserts, checkpoints, pause, cancel, and resume controls, plus a CLI migration runner for two separate MySQL databases.
 - Durable JSON job/audit storage, Prometheus metrics, audit export, liveness probes, and readiness probes.
+- Role-based bearer-token API access (`viewer`, `operator`, `approver`, `admin`), approver-only overrides, and the acting principal recorded on every audit event.
+- Origin and content-type checks, per-principal rate limiting, a database host allow-list, verified database TLS by default, and browser security headers.
+- Crash recovery that replays an in-doubt batch with `INSERT IGNORE` and audits whether the replay is idempotent.
 - Standalone Express backend plus a Vite development adapter.
 - PostgreSQL and SQL Server connection, table, column, and foreign-key discovery; transfer execution is not yet enabled for them.
 
@@ -33,6 +36,8 @@ flowchart TD
     end
     subgraph Runtime["API runtime"]
         RuntimeChoice["Vite adapter or standalone Express"]
+        AuthGate["Origin, token, role, and rate-limit gate"]
+        Denied["Rejected with 401, 403, 415, or 429"]
         SharedApi["Shared API routes"]
         Discovery["Connection and schema discovery"]
         Preflight["Read-only preflight"]
@@ -58,9 +63,11 @@ flowchart TD
     end
 
     Operator --> Wizard
-    Wizard --> RuntimeChoice
-    RuntimeChoice --> SharedApi
-    SharedApi --> Discovery
+    Wizard -->|"Bearer token"| RuntimeChoice
+    RuntimeChoice --> AuthGate
+    AuthGate -->|"Allowed"| SharedApi
+    AuthGate -->|"Denied"| Denied
+    SharedApi -->|"Allow-listed hosts over TLS"| Discovery
     Discovery --> Wizard
     Wizard --> MapLogic
     MapLogic --> LocalMappings
@@ -92,7 +99,7 @@ flowchart TD
     ExpressHealth --> RuntimeChoice
 ```
 
-PostgreSQL and SQL Server support connection and schema discovery only. Transfer preflight and execution currently support MySQL and MariaDB. Job configurations are encrypted at rest; the JSON job store is single-process.
+PostgreSQL and SQL Server support connection and schema discovery only. Transfer preflight and execution currently support MySQL and MariaDB. Every `/api` request passes the authentication gate; health probes do not. Job configurations are encrypted at rest; the JSON job store is single-process.
 
 See the detailed [application architecture and component relationships](.github/modernize/assessment/engines/facts/architecture-diagram.md).
 
@@ -200,7 +207,7 @@ Use this local setup to spin up two separate MySQL 8.0 instances (**Source Datab
 ```mermaid
 flowchart TD
     Dev(("Developer"))
-    Env["Configure .env and .env.local secrets"]
+    Env["Configure .env and .env.local secrets, API access, and DB TLS mode"]
     Compose["docker compose -f compose.mysql.yaml up -d"]
 
     subgraph LocalDbs["Separate Local MySQL 8.0 Instances"]
