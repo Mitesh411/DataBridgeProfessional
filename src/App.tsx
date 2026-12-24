@@ -35,7 +35,8 @@ import {
   MousePointer2,
   X,
 } from 'lucide-react';
-import {apiUrl} from './api';
+import {apiFetch, downloadApiFile} from './api';
+import {ApiAccessControl} from './components/ApiAccessControl';
 import {
   diffSchemas,
   loadApprovedMappings,
@@ -198,8 +199,8 @@ export default function App() {
             <div className="w-8 h-8 rounded-full bg-white text-slate-600 flex items-center justify-center text-[10px] font-bold shrink-0">LO</div>
             {isSidebarOpen && (
               <div className="overflow-hidden">
-                <p className="text-xs font-bold text-slate-900 truncate">Local workspace</p>
-                <p className="text-[10px] text-slate-500 truncate">Authentication disabled</p>
+                <p className="text-xs font-bold text-slate-900 truncate">Migration workspace</p>
+                <p className="text-[10px] text-slate-500 truncate">Token-based API access</p>
               </div>
             )}
           </div>
@@ -213,9 +214,7 @@ export default function App() {
           <p className="text-sm font-bold text-slate-700">Migration workspace</p>
 
           <div className="flex items-center gap-6">
-            <div className="hidden md:flex items-center gap-2 bg-amber-50 px-3 py-1.5 rounded-full border border-amber-200">
-              <span className="text-[10px] font-bold text-amber-800 uppercase tracking-wider">Local · no authentication</span>
-            </div>
+            <ApiAccessControl />
             <div className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 flex items-center justify-center text-[10px] font-bold">DB</div>
           </div>
         </header>
@@ -340,7 +339,7 @@ type ConnectionTestState =
 async function fetchMysqlTableList(
   form: ConnectionFormState,
 ): Promise<{ ok: true; tables: MysqlTableRow[] } | { ok: false; message: string }> {
-  const res = await fetch(apiUrl('/api/list-tables'), {
+  const res = await apiFetch('/api/list-tables', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -369,7 +368,7 @@ async function fetchMysqlTableSchema(
 ): Promise<
   { ok: true; columns: MysqlColumnSchema[] } | { ok: false; message: string }
 > {
-  const res = await fetch(apiUrl('/api/table-schema'), {
+  const res = await apiFetch('/api/table-schema', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -399,7 +398,7 @@ async function fetchMysqlForeignKeys(
 ): Promise<
   { ok: true; foreignKeys: MysqlForeignKeyRow[] } | { ok: false; message: string }
 > {
-  const res = await fetch(apiUrl('/api/table-foreign-keys'), {
+  const res = await apiFetch('/api/table-foreign-keys', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({
@@ -452,7 +451,7 @@ async function postMysqlConnectionTest(
   form: ConnectionFormState,
 ): Promise<{ ok: true; message: string } | { ok: false; message: string }> {
   try {
-    const res = await fetch(apiUrl('/api/test-db-connection'), {
+    const res = await apiFetch('/api/test-db-connection', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -522,7 +521,7 @@ async function postPreflight(
   onDuplicate: 'error' | 'ignore',
 ): Promise<{ok: true; report: PreflightReport} | {ok: false; message: string}> {
   try {
-    const response = await fetch(apiUrl('/api/preflight'), {
+    const response = await apiFetch('/api/preflight', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
@@ -576,7 +575,7 @@ async function postMappedTransfer(
 > {
   const onDuplicate = opts?.onDuplicate === 'ignore' ? 'ignore' : 'error';
   try {
-    const res = await fetch(apiUrl('/api/mapped-transfer'), {
+    const res = await apiFetch('/api/mapped-transfer', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
@@ -638,7 +637,7 @@ async function postMigrationJobAction(
   } = {},
 ): Promise<{ok: true} | {ok: false; message: string; preflight?: PreflightReport}> {
   try {
-    const response = await fetch(apiUrl(`/api/migration-jobs/${jobId}/${action}`), {
+    const response = await apiFetch(`/api/migration-jobs/${jobId}/${action}`, {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
@@ -661,15 +660,18 @@ async function postMigrationJobAction(
   }
 }
 
+/**
+ * Re-runs verification with the job's stored policy. The server only allows a policy to be made
+ * stricter after creation, so the UI never sends its local policy selection here.
+ */
 async function postVerifyJob(
   jobId: string,
-  verificationPolicy?: VerificationPolicy,
 ): Promise<{ok: true; job: MigrationJobStatus} | {ok: false; message: string}> {
   try {
-    const response = await fetch(apiUrl(`/api/migration-jobs/${jobId}/verify`), {
+    const response = await apiFetch(`/api/migration-jobs/${jobId}/verify`, {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({verificationPolicy}),
+      body: JSON.stringify({}),
     });
     const data = (await response.json().catch(() => ({}))) as {
       ok?: boolean;
@@ -690,7 +692,7 @@ async function postApproveVerification(
   approvedMismatchFingerprint: string,
 ): Promise<{ok: true; job: MigrationJobStatus} | {ok: false; message: string}> {
   try {
-    const response = await fetch(apiUrl(`/api/migration-jobs/${jobId}/approve-verification`), {
+    const response = await apiFetch(`/api/migration-jobs/${jobId}/approve-verification`, {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({approvedMismatchFingerprint}),
@@ -1537,19 +1539,17 @@ function MappingStep({
   const [acceptedSuggestions, setAcceptedSuggestions] = useState<Set<string>>(new Set());
   const [rejectedSuggestions, setRejectedSuggestions] = useState<Set<string>>(new Set());
   const [mappingLearningEnabled, setMappingLearningEnabled] = useState(false);
+  // Incremented after a learned decision is saved so approvedMappings re-reads storage.
+  const [learningRevision, setLearningRevision] = useState(0);
   const learningScope = sourceTableName && targetTableName
     ? mappingLearningScope(
-        sourceA.engine,
-        sourceA.dbName,
-        sourceTableName,
-        destB.engine,
-        destB.dbName,
-        targetTableName,
+        {engine: sourceA.engine, host: sourceA.host, database: sourceA.dbName, table: sourceTableName},
+        {engine: destB.engine, host: destB.host, database: destB.dbName, table: targetTableName},
       )
     : null;
   const approvedMappings = useMemo(
-    () => learningScope ? loadApprovedMappings(learningScope) : [],
-    [learningScope],
+    () => (learningScope && learningRevision >= 0 ? loadApprovedMappings(learningScope) : []),
+    [learningScope, learningRevision],
   );
 
   useEffect(() => {
@@ -1666,6 +1666,7 @@ function MappingStep({
     });
     if (mappingLearningEnabled && learningScope) {
       saveApprovedMapping(learningScope, suggestion);
+      setLearningRevision((revision) => revision + 1);
     }
   };
 
@@ -1718,6 +1719,7 @@ function MappingStep({
           saveApprovedMapping(learningScope, suggestion);
         }
       }
+      setLearningRevision((revision) => revision + 1);
     }
   };
 
@@ -2519,7 +2521,7 @@ function TransferStep({
     let timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
       try {
-        const response = await fetch(apiUrl(`/api/migration-jobs/${jobId}`));
+        const response = await apiFetch(`/api/migration-jobs/${jobId}`);
         const data = (await response.json().catch(() => ({}))) as {
           ok?: boolean;
           message?: string;
@@ -2661,7 +2663,7 @@ function TransferStep({
     setVerificationPending(true);
     setVerificationError(null);
     setApprovedMismatchFingerprint(null);
-    const result = await postVerifyJob(jobId, {...verificationPolicy, enabled: true});
+    const result = await postVerifyJob(jobId);
     setVerificationPending(false);
     if (result.ok === false) {
       setVerificationError(result.message);
@@ -3266,9 +3268,17 @@ function TransferStep({
                 : 'Start mapped data transfer'}
           </button>
           {jobId && (
-            <a className="block text-center text-xs text-primary underline" href={apiUrl('/api/audit-export')} target="_blank" rel="noreferrer">
+            <button
+              type="button"
+              className="block w-full text-center text-xs text-primary underline"
+              onClick={() => {
+                void downloadApiFile('/api/audit-export', 'databridge-audit.json').then((result) => {
+                  if (result.ok === false) appendLog('ERROR', result.message);
+                });
+              }}
+            >
               Export audit events
-            </a>
+            </button>
           )}
           {phase === 'idle' && canRun && (
             <p className="text-[11px] text-slate-500 text-center">
@@ -3436,14 +3446,20 @@ function TransferStep({
                     {verificationPending ? 'Verifying…' : jobStatus.verification ? 'Re-run verification' : 'Run verification'}
                   </button>
                   {jobStatus.verification && jobId && (
-                    <a
-                      href={apiUrl(`/api/migration-jobs/${jobId}/verification?download=1`)}
-                      target="_blank"
-                      rel="noreferrer"
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void downloadApiFile(
+                          `/api/migration-jobs/${jobId}/verification?download=1`,
+                          `databridge-verification-${jobId}.json`,
+                        ).then((result) => {
+                          if (result.ok === false) setVerificationError(result.message);
+                        });
+                      }}
                       className="rounded-lg border border-primary/30 bg-white px-3 py-1.5 text-xs font-bold text-primary hover:bg-primary/5"
                     >
                       Download JSON
-                    </a>
+                    </button>
                   )}
                 </div>
               </div>

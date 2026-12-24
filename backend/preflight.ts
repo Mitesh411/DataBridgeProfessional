@@ -141,7 +141,7 @@ async function readTableProfile(
   const [tableRows] = await connection.query<RowDataPacket[]>(
     `SELECT TABLE_ROWS AS estimatedRows, DATA_LENGTH + INDEX_LENGTH AS estimatedBytes
      FROM information_schema.TABLES
-     WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND TABLE_TYPE = 'BASE TABLE'`,
+     WHERE LOWER(TABLE_SCHEMA) = LOWER(?) AND TABLE_NAME = ? AND TABLE_TYPE = 'BASE TABLE'`,
     [database, table],
   );
   if (!tableRows[0]) return null;
@@ -151,7 +151,7 @@ async function readTableProfile(
        IS_NULLABLE AS isNullable, COLUMN_KEY AS columnKey, COLUMN_DEFAULT AS columnDefault,
        EXTRA AS extra
      FROM information_schema.COLUMNS
-     WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+     WHERE LOWER(TABLE_SCHEMA) = LOWER(?) AND TABLE_NAME = ?
      ORDER BY ORDINAL_POSITION`,
     [database, table],
   );
@@ -178,7 +178,7 @@ async function readUniqueIndexes(
   const [rows] = await connection.query<RowDataPacket[]>(
     `SELECT INDEX_NAME AS indexName, COLUMN_NAME AS columnName, SEQ_IN_INDEX AS sequence
      FROM information_schema.STATISTICS
-     WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND NON_UNIQUE = 0
+     WHERE LOWER(TABLE_SCHEMA) = LOWER(?) AND TABLE_NAME = ? AND NON_UNIQUE = 0
      ORDER BY INDEX_NAME, SEQ_IN_INDEX`,
     [database, table],
   );
@@ -210,7 +210,7 @@ async function readForeignKeys(
     `SELECT COLUMN_NAME AS columnName, REFERENCED_TABLE_NAME AS referencedTable,
        REFERENCED_COLUMN_NAME AS referencedColumn
      FROM information_schema.KEY_COLUMN_USAGE
-     WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND REFERENCED_TABLE_NAME IS NOT NULL
+     WHERE LOWER(TABLE_SCHEMA) = LOWER(?) AND TABLE_NAME = ? AND REFERENCED_TABLE_NAME IS NOT NULL
      ORDER BY CONSTRAINT_NAME, ORDINAL_POSITION`,
     [database, table],
   );
@@ -602,6 +602,7 @@ export async function inspectTransferPlan(
         }
 
         const foreignKeys = await readForeignKeys(destinationConnection, destination.database, job.targetTable);
+        let sourceForeignKeys: ForeignKey[] | undefined;
         for (const foreignKey of foreignKeys) {
           const parentIndex = jobs.findIndex((candidate) => candidate.targetTable.toLowerCase() === foreignKey.referencedTable.toLowerCase());
           if (foreignKey.referencedTable.toLowerCase() === job.targetTable.toLowerCase()) continue;
@@ -631,16 +632,56 @@ export async function inspectTransferPlan(
               column: foreignKey.columnName,
             });
           }
+          const parentJob = jobs[parentIndex];
           const childBinding = Object.entries(job.columnBindings)
             .find(([column]) => column.toLowerCase() === foreignKey.columnName.toLowerCase())?.[1];
-          const parentBinding = Object.entries(jobs[parentIndex].columnBindings)
+          const parentBinding = Object.entries(parentJob.columnBindings)
             .find(([column]) => column.toLowerCase() === foreignKey.referencedColumn.toLowerCase())?.[1];
-          if (childBinding?.kind === 'source' && (parentBinding?.kind !== 'source' || parentBinding.sourceColumn !== childBinding.sourceColumn)) {
+          if (childBinding?.kind !== 'source') continue;
+          if (parentBinding?.kind !== 'source') {
+            addFinding(findings, {
+              severity: 'blocking',
+              title: 'Foreign-key parent key is not mapped from source',
+              detail: `Parent key "${foreignKey.referencedTable}.${foreignKey.referencedColumn}" is not mapped from a source column, so migrated child references in "${job.targetTable}.${foreignKey.columnName}" will not match the new parent keys.`,
+              remediation: 'Map the parent key from its source identity column so parent and child keys are preserved together.',
+              jobIndex,
+              sourceTable: job.sourceTable,
+              targetTable: job.targetTable,
+              column: foreignKey.columnName,
+            });
+            continue;
+          }
+          // The child's source column must reference the source column that feeds the parent key.
+          // This is confirmed from the source schema's own foreign-key metadata, not by column names.
+          sourceForeignKeys ??= await readForeignKeys(sourceConnection, source.database, job.sourceTable);
+          const sourceReference = sourceForeignKeys.find(
+            (candidate) => candidate.columnName.toLowerCase() === childBinding.sourceColumn.toLowerCase(),
+          );
+          const sameIdentity = childBinding.sourceColumn.toLowerCase() === parentBinding.sourceColumn.toLowerCase() &&
+            job.sourceTable.toLowerCase() === parentJob.sourceTable.toLowerCase();
+          if (sameIdentity) continue;
+          if (!sourceReference) {
+            addFinding(findings, {
+              severity: 'warning',
+              title: 'Foreign-key source identity cannot be confirmed',
+              detail: `Source column "${job.sourceTable}.${childBinding.sourceColumn}" has no foreign key in the source schema, so DataBridge cannot confirm that it references "${parentJob.sourceTable}.${parentBinding.sourceColumn}", which feeds "${foreignKey.referencedTable}.${foreignKey.referencedColumn}".`,
+              remediation: 'Confirm that the child and parent source columns carry the same identity values, or add the foreign key to the source schema.',
+              jobIndex,
+              sourceTable: job.sourceTable,
+              targetTable: job.targetTable,
+              column: foreignKey.columnName,
+            });
+            continue;
+          }
+          if (
+            sourceReference.referencedTable.toLowerCase() !== parentJob.sourceTable.toLowerCase() ||
+            sourceReference.referencedColumn.toLowerCase() !== parentBinding.sourceColumn.toLowerCase()
+          ) {
             addFinding(findings, {
               severity: 'blocking',
               title: 'Foreign-key source identity does not match',
-              detail: `Child "${job.targetTable}.${foreignKey.columnName}" and parent "${foreignKey.referencedTable}.${foreignKey.referencedColumn}" are not mapped from the same source column.`,
-              remediation: 'Map the parent and child foreign-key columns from the same source identity column.',
+              detail: `Source column "${job.sourceTable}.${childBinding.sourceColumn}" references "${sourceReference.referencedTable}.${sourceReference.referencedColumn}", but parent key "${foreignKey.referencedTable}.${foreignKey.referencedColumn}" is mapped from "${parentJob.sourceTable}.${parentBinding.sourceColumn}".`,
+              remediation: 'Map the parent key from the source column that the child foreign key references, or remap the child foreign-key column.',
               jobIndex,
               sourceTable: job.sourceTable,
               targetTable: job.targetTable,

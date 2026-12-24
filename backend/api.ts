@@ -1,10 +1,37 @@
 import type {IncomingMessage, ServerResponse} from 'node:http';
-import pg from 'pg';
 import sql from 'mssql';
 import mysql, {type ResultSetHeader, type RowDataPacket} from 'mysql2/promise';
-import {connectToDatabase, getPrimaryKeyColumns, quoteMysqlIdent, withMysqlConnection} from './database.js';
+import {
+  DatabaseTargetNotAllowedError,
+  connectToDatabase,
+  defaultPort,
+  getPrimaryKeyColumns,
+  quoteMysqlIdent,
+  withMysqlConnection,
+  withPostgresClient,
+  withSqlServerPool,
+} from './database.js';
 import {inspectTransferPlan} from './preflight.js';
-import {defaultVerificationPolicy, parseVerificationPolicy, verifyMigrationJob} from './verification.js';
+import {
+  authenticateRequest,
+  consumeRateLimit,
+  hasPermission,
+  isConnectionOpeningRoute,
+  isJsonContentType,
+  isOriginAllowed,
+  loadAuthConfig,
+  parseAllowedOrigins,
+  publicErrorMessage,
+  rateLimitPerMinute,
+  requiredPermission,
+  type Principal,
+} from './security.js';
+import {
+  defaultVerificationPolicy,
+  parseVerificationPolicy,
+  strengthenVerificationPolicy,
+  verifyMigrationJob,
+} from './verification.js';
 import {
   createJob,
   decryptCheckpointKey,
@@ -30,12 +57,24 @@ function parseConnectionBody(body: Record<string, unknown>): ConnectionPayload |
     : null;
   if (!engine) return null;
   const host = String(body.host ?? '').trim();
-  const port = Number(body.port) || (engine === 'postgresql' ? 5432 : engine === 'sqlserver' ? 1433 : 3306);
+  const rawPort = body.port === undefined || body.port === null || String(body.port).trim() === ''
+    ? defaultPort(engine)
+    : Number(body.port);
+  if (!Number.isInteger(rawPort) || rawPort < 1 || rawPort > 65535) return null;
   const user = String(body.user ?? '');
   const password = body.password != null ? String(body.password) : '';
   const database = String(body.database ?? '').trim();
   if (!host || !database) return null;
-  return {engine, host, port, user, password, database};
+  return {engine, host, port: rawPort, user, password, database};
+}
+
+const CONNECTION_REQUIRED_MESSAGE = 'Host, database name, and a port between 1 and 65535 are required.';
+
+/** Raised when a batch committed on the target but its checkpoint could not be persisted. */
+class CheckpointPersistError extends Error {}
+
+function errorStatus(error: unknown, fallback: number): number {
+  return error instanceof DatabaseTargetNotAllowedError ? error.statusCode : fallback;
 }
 
 function parseTableSchemaRequest(
@@ -230,6 +269,8 @@ async function runSingleTransferJob(
   let inserted = existingCheckpoint?.insertedRows ?? 0;
   let skipped = existingCheckpoint?.skippedRows ?? 0;
   let lastKey = existingCheckpoint ? decryptCheckpointKey(existingCheckpoint.lastKey) : null;
+  // After an interruption the first batch past the checkpoint may already be on the target.
+  let replayInDoubtBatch = Boolean(jobRecord.inDoubtBatch) && jobIndex === jobRecord.currentJobIndex;
 
   while (true) {
     const activeJob = await getJob(jobRecord.id);
@@ -270,14 +311,15 @@ async function runSingleTransferJob(
           flat.push(b.kind === 'literal' ? b.value : (r[b.sourceColumn] ?? null));
         }
       }
+      const useInsertIgnore = jobRecord.onDuplicate === 'ignore' || replayInDoubtBatch;
       await destConn.beginTransaction();
       try {
         const [header] = await destConn.query<ResultSetHeader>(
-          `${jobRecord.onDuplicate === 'ignore' ? 'INSERT IGNORE' : 'INSERT'} INTO ${qTarget} (${insertCols}) VALUES ${allPlaceholders}`,
+          `${useInsertIgnore ? 'INSERT IGNORE' : 'INSERT'} INTO ${qTarget} (${insertCols}) VALUES ${allPlaceholders}`,
           flat,
         );
         await destConn.commit();
-        batchInserted = jobRecord.onDuplicate === 'ignore' ? Number(header.affectedRows ?? 0) : rowsToInsert.length;
+        batchInserted = useInsertIgnore ? Number(header.affectedRows ?? 0) : rowsToInsert.length;
         batchSkipped += rowsToInsert.length - batchInserted;
       } catch (error) {
         await destConn.rollback();
@@ -289,18 +331,36 @@ async function runSingleTransferJob(
     inserted += batchInserted;
     skipped += batchSkipped;
     lastKey = primaryKeyColumns.map((column) => batch[batch.length - 1][column]);
-    await updateJob(
-      jobRecord.id,
-      'job_batch_committed',
-      {jobIndex, sourceRows: batch.length, insertedRows: batchInserted, skippedRows: batchSkipped},
-      (record) => {
-        record.checkpoint = {jobIndex, lastKey: encryptCheckpointKey(lastKey!), sourceRows: processed, insertedRows: inserted, skippedRows: skipped};
-        record.currentJobIndex = jobIndex;
-        record.processedRows = record.results.reduce((sum, result) => sum + result.sourceRows, 0) + processed;
-        record.insertedRows = record.results.reduce((sum, result) => sum + result.insertedRows, 0) + inserted;
-        record.skippedRows = record.results.reduce((sum, result) => sum + result.skippedRows, 0) + skipped;
-      },
-    );
+    const replayedInDoubtBatch = replayInDoubtBatch;
+    const idempotencyGuaranteed = replayedInDoubtBatch
+      ? await targetHasMappedUniqueKey(destConn, jobRecord, job)
+      : null;
+    try {
+      await updateJob(
+        jobRecord.id,
+        replayedInDoubtBatch ? 'job_in_doubt_batch_replayed' : 'job_batch_committed',
+        {
+          jobIndex,
+          sourceRows: batch.length,
+          insertedRows: batchInserted,
+          skippedRows: batchSkipped,
+          ...(replayedInDoubtBatch ? {idempotencyGuaranteed} : {}),
+        },
+        (record) => {
+          record.checkpoint = {jobIndex, lastKey: encryptCheckpointKey(lastKey!), sourceRows: processed, insertedRows: inserted, skippedRows: skipped};
+          record.currentJobIndex = jobIndex;
+          record.inDoubtBatch = false;
+          record.processedRows = record.results.reduce((sum, result) => sum + result.sourceRows, 0) + processed;
+          record.insertedRows = record.results.reduce((sum, result) => sum + result.insertedRows, 0) + inserted;
+          record.skippedRows = record.results.reduce((sum, result) => sum + result.skippedRows, 0) + skipped;
+        },
+      );
+    } catch (error) {
+      throw new CheckpointPersistError(
+        `The batch was committed to the target but its checkpoint could not be saved: ${error instanceof Error ? error.message : 'unknown error'}`,
+      );
+    }
+    replayInDoubtBatch = false;
   }
 
   return {
@@ -314,6 +374,28 @@ async function runSingleTransferJob(
     updatedRows: 0,
     durationMs: Date.now() - startedAt,
   };
+}
+
+/** True when a target PRIMARY/UNIQUE key is fully mapped, so INSERT IGNORE can skip already-applied rows. */
+async function targetHasMappedUniqueKey(
+  destConn: mysql.Connection,
+  jobRecord: MigrationJobRecord,
+  job: TransferJob,
+): Promise<boolean> {
+  const configuration = decryptJobConfiguration(jobRecord);
+  const [rows] = await destConn.query<RowDataPacket[]>(
+    `SELECT INDEX_NAME AS indexName, COLUMN_NAME AS columnName
+     FROM information_schema.STATISTICS
+     WHERE LOWER(TABLE_SCHEMA) = LOWER(?) AND TABLE_NAME = ? AND NON_UNIQUE = 0`,
+    [configuration.destination.database, job.targetTable],
+  );
+  const mapped = new Set(Object.keys(job.columnBindings).map((column) => column.toLowerCase()));
+  const indexes = new Map<string, string[]>();
+  for (const row of rows) {
+    const name = String(row.indexName);
+    indexes.set(name, [...(indexes.get(name) ?? []), String(row.columnName).toLowerCase()]);
+  }
+  return [...indexes.values()].some((columns) => columns.every((column) => mapped.has(column)));
 }
 
 const activeJobs = new Set<string>();
@@ -399,6 +481,7 @@ async function executeMigrationJob(id: string): Promise<void> {
         record.results = [...record.results.filter((item) => item.jobIndex !== result.jobIndex), result];
         record.currentJobIndex = index + 1;
         record.checkpoint = null;
+        record.inDoubtBatch = false;
         record.processedRows = record.results.reduce((sum, item) => sum + item.sourceRows, 0);
         record.insertedRows = record.results.reduce((sum, item) => sum + item.insertedRows, 0);
         record.skippedRows = record.results.reduce((sum, item) => sum + item.skippedRows, 0);
@@ -499,14 +582,16 @@ async function executeMigrationJob(id: string): Promise<void> {
       record.error = undefined;
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Migration job failed.';
+    const message = publicErrorMessage(error, 'Migration job failed.');
+    const inDoubt = error instanceof CheckpointPersistError;
     try {
-      await updateJob(id, 'job_failed', {state: 'Failed', message}, (record) => {
+      await updateJob(id, 'job_failed', {state: 'Failed', message, inDoubtBatch: inDoubt}, (record) => {
         record.state = 'Failed';
         record.error = message;
         record.completedAt = new Date().toISOString();
         record.pauseRequested = false;
         record.cancelRequested = false;
+        record.inDoubtBatch = Boolean(record.inDoubtBatch) || inDoubt;
       });
     } catch (storeError) {
       console.error(JSON.stringify({
@@ -591,9 +676,65 @@ function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   });
 }
 
+type GateResult = {ok: true; principal: Principal} | {ok: false};
+
+/**
+ * Shared request gate for every /api route in both the standalone server and the Vite adapter:
+ * origin allow-list (CSRF), JSON content type, bearer-token authentication, role permission,
+ * and rate limiting of routes that open outbound database connections.
+ */
+function gateApiRequest(req: IncomingMessage, res: ServerResponse, url: string): GateResult {
+  const method = req.method ?? 'GET';
+  if (!isOriginAllowed(req.headers, parseAllowedOrigins(process.env.CORS_ORIGINS))) {
+    sendJson(res, 403, {ok: false, message: 'Origin is not allowed.'});
+    return {ok: false};
+  }
+  if (method === 'POST' && !isJsonContentType(req.headers)) {
+    sendJson(res, 415, {ok: false, message: 'Requests must use Content-Type: application/json.'});
+    return {ok: false};
+  }
+  const authentication = authenticateRequest(req.headers, loadAuthConfig());
+  if (authentication.ok === false) {
+    if (authentication.status === 401) res.setHeader('WWW-Authenticate', 'Bearer realm="databridge"');
+    sendJson(res, authentication.status, {ok: false, message: authentication.message});
+    return {ok: false};
+  }
+  const {principal} = authentication;
+  const permission = requiredPermission(method, url);
+  if (!permission) {
+    // Deny by default: every API route must be declared in security.ts ROUTE_PERMISSIONS.
+    sendJson(res, 404, {ok: false, message: 'Not found.'});
+    return {ok: false};
+  }
+  if (!hasPermission(principal, permission)) {
+    sendJson(res, 403, {ok: false, message: `Your role does not allow this action (requires ${permission}).`});
+    return {ok: false};
+  }
+  if (isConnectionOpeningRoute(method, url)) {
+    const client = req.socket.remoteAddress ?? 'unknown';
+    const retryAfter = consumeRateLimit(`${principal.name}|${client}`, rateLimitPerMinute());
+    if (retryAfter > 0) {
+      res.setHeader('Retry-After', String(retryAfter));
+      sendJson(res, 429, {ok: false, message: 'Too many database requests. Try again shortly.'});
+      return {ok: false};
+    }
+  }
+  return {ok: true, principal};
+}
+
+const BLOCKER_APPROVAL_FORBIDDEN = 'Approving blocking preflight findings requires the approver or admin role.';
+
 export function createApiMiddleware() {
   return async (req: IncomingMessage, res: ServerResponse, next: (error?: Error) => void) => {
     const url = (req.url ?? '').split('?')[0];
+    if (!url.startsWith('/api/')) {
+      next();
+      return;
+    }
+    const gate = gateApiRequest(req, res, url);
+    if (gate.ok === false) return;
+    const actor = gate.principal.name;
+    const canApprove = hasPermission(gate.principal, 'approvals:grant');
     if (req.method === 'GET' && url === '/api/metrics') {
       try {
         const jobs = await listJobs();
@@ -732,6 +873,7 @@ export function createApiMiddleware() {
               state: 'Completed',
               mismatchCount: job.verification.summary.mismatch,
               warningCount: job.verification.summary.warning,
+              mismatchFingerprint: job.verification.mismatchFingerprint,
             },
             (record) => {
               if (record.verification) {
@@ -742,6 +884,7 @@ export function createApiMiddleware() {
               record.completedAt = now;
               record.error = undefined;
             },
+            actor,
           );
           sendJson(res, 200, {ok: true, job: publicJob(updated)});
           return;
@@ -765,6 +908,27 @@ export function createApiMiddleware() {
           });
           return;
         }
+        // A job that failed before every table was transferred must be resumed, not re-verified:
+        // verification alone must never turn a partial transfer into a completed migration.
+        if (job.state === 'Failed' && (job.results.length < job.jobCount || job.currentJobIndex < job.jobCount)) {
+          sendJson(res, 409, {
+            ok: false,
+            message: 'This job failed before every table was transferred. Resume the transfer instead of re-running verification.',
+          });
+          return;
+        }
+        // The stored policy is authoritative; callers may only make it stricter.
+        const {policy, relaxations, strengthened} = strengthenVerificationPolicy(
+          job.verificationPolicy ?? defaultVerificationPolicy(),
+          body.verificationPolicy,
+        );
+        if (relaxations.length > 0) {
+          sendJson(res, 409, {
+            ok: false,
+            message: `The verification policy cannot be relaxed after the job is created (${relaxations.join(', ')}).`,
+          });
+          return;
+        }
         const configuration = decryptJobConfiguration(job);
         if (
           [configuration.source.engine, configuration.destination.engine].some(
@@ -777,10 +941,6 @@ export function createApiMiddleware() {
           });
           return;
         }
-        const policy = body.verificationPolicy !== undefined
-          ? parseVerificationPolicy({...((body.verificationPolicy as Record<string, unknown>) ?? {}), enabled: true})
-          : {...(job.verificationPolicy ?? defaultVerificationPolicy()), enabled: true};
-
         let sourceConn: mysql.Connection | undefined;
         let destConn: mysql.Connection | undefined;
         try {
@@ -801,6 +961,8 @@ export function createApiMiddleware() {
             'job_reverified',
             {
               state: nextJobState,
+              verificationMode: policy.mode,
+              policyStrengthened: strengthened,
               verificationStatus: report.status,
               verificationMismatches: report.summary.mismatch,
               verificationWarnings: report.summary.warning,
@@ -819,6 +981,7 @@ export function createApiMiddleware() {
                 record.error = undefined;
               }
             },
+            actor,
           );
           sendJson(res, 200, {ok: true, job: publicJob(updated), verification: report});
         } finally {
@@ -830,7 +993,7 @@ export function createApiMiddleware() {
           });
         }
       } catch (error) {
-        sendJson(res, 500, {ok: false, message: mysqlErrorMessage(error)});
+        sendJson(res, errorStatus(error, 500), {ok: false, message: publicErrorMessage(error)});
       }
       return;
     }
@@ -854,7 +1017,7 @@ export function createApiMiddleware() {
           const updated = await updateJob(id, 'job_pause_requested', {state: job.state}, (record) => {
             if (activeJobs.has(id)) record.pauseRequested = true;
             else record.state = 'Paused';
-          });
+          }, actor);
           sendJson(res, 202, {ok: true, job: publicJob(updated)});
           return;
         }
@@ -870,7 +1033,7 @@ export function createApiMiddleware() {
               record.cancelRequested = false;
               record.completedAt = new Date().toISOString();
             }
-          });
+          }, actor);
           sendJson(res, 202, {ok: true, job: publicJob(updated)});
           return;
         }
@@ -891,6 +1054,10 @@ export function createApiMiddleware() {
           return;
         }
         const duplicatePolicy = parseOnDuplicate(body);
+        if (body.allowBlockingFindings === true && !canApprove) {
+          sendJson(res, 403, {ok: false, message: BLOCKER_APPROVAL_FORBIDDEN});
+          return;
+        }
         const preflight = await inspectTransferPlan(
           configuration.source,
           configuration.destination,
@@ -912,20 +1079,24 @@ export function createApiMiddleware() {
           await recordAudit('migration_preflight_override_approved', {
             action: 'resume',
             blockingFindings: preflight.summary.blocking,
-          }, id);
+            blockingFingerprint: preflight.blockingFingerprint,
+          }, id, actor);
         }
-        const updated = await updateJob(id, 'job_resume_requested', {onDuplicate: parseOnDuplicate(body)}, (record) => {
+        const updated = await updateJob(id, 'job_resume_requested', {
+          onDuplicate: parseOnDuplicate(body),
+          inDoubtBatch: Boolean(job.inDoubtBatch),
+        }, (record) => {
           record.state = 'Queued';
           record.error = undefined;
           record.completedAt = undefined;
           record.pauseRequested = false;
           record.cancelRequested = false;
           record.onDuplicate = parseOnDuplicate(body);
-        });
+        }, actor);
         enqueueMigrationJob(id);
         sendJson(res, 202, {ok: true, job: publicJob(updated)});
       } catch (error) {
-        sendJson(res, 500, {ok: false, message: mysqlErrorMessage(error)});
+        sendJson(res, errorStatus(error, 500), {ok: false, message: publicErrorMessage(error)});
       }
       return;
     }
@@ -940,34 +1111,18 @@ export function createApiMiddleware() {
         const body = await readJsonBody(req);
         const c = parseConnectionBody(body);
         if (!c) {
-          sendJson(res, 400, {ok: false, message: 'Host and database name are required.'});
+          sendJson(res, 400, {ok: false, message: CONNECTION_REQUIRED_MESSAGE});
           return;
         }
 
         if (c.engine === 'postgresql') {
-          const client = new pg.Client({
-            host: c.host, port: c.port, user: c.user, password: c.password, database: c.database,
-          });
-          await client.connect();
-          try {
+          await withPostgresClient(c, async (client) => {
             await client.query('SELECT 1');
-          } finally {
-            await client.end();
-          }
-        } else if (c.engine === 'sqlserver') {
-          const pool = await sql.connect({
-            server: c.host,
-            port: c.port,
-            user: c.user,
-            password: c.password,
-            database: c.database,
-            options: {encrypt: false, trustServerCertificate: true},
           });
-          try {
+        } else if (c.engine === 'sqlserver') {
+          await withSqlServerPool(c, async (pool) => {
             await pool.request().query('SELECT 1 AS ok');
-          } finally {
-            await pool.close();
-          }
+          });
         } else {
           await withMysqlConnection(c, async (conn) => {
             const [schemaRows] = await conn.query<RowDataPacket[]>(
@@ -990,12 +1145,12 @@ export function createApiMiddleware() {
 
         if (res.writableEnded) return;
 
-        await recordAudit('connection_tested', {host: c.host, database: c.database, successful: true});
+        await recordAudit('connection_tested', {host: c.host, database: c.database, successful: true}, undefined, actor);
         sendJson(res, 200, {ok: true, message: 'Connection successful.'});
       } catch (err: unknown) {
         if (!res.writableEnded) {
-          console.error(JSON.stringify({timestamp: new Date().toISOString(), level: 'warn', event: 'connection_test_failed', message: mysqlErrorMessage(err)}));
-          sendJson(res, 400, {ok: false, message: mysqlErrorMessage(err)});
+          console.error(JSON.stringify({timestamp: new Date().toISOString(), level: 'warn', event: 'connection_test_failed', actor, message: mysqlErrorMessage(err)}));
+          sendJson(res, errorStatus(err, 400), {ok: false, message: publicErrorMessage(err, 'Connection failed.')});
         }
       }
       return;
@@ -1006,17 +1161,13 @@ export function createApiMiddleware() {
         const body = await readJsonBody(req);
         const c = parseConnectionBody(body);
         if (!c) {
-          sendJson(res, 400, {ok: false, message: 'Host and database name are required.'});
+          sendJson(res, 400, {ok: false, message: CONNECTION_REQUIRED_MESSAGE});
           return;
         }
 
         let tables: Array<{name: string; schema: string; rows: number | null; sizeBytes: number | null}> = [];
         if (c.engine === 'postgresql') {
-          const client = new pg.Client({
-            host: c.host, port: c.port, user: c.user, password: c.password, database: c.database,
-          });
-          await client.connect();
-          try {
+          await withPostgresClient(c, async (client) => {
             const result = await client.query(
               `SELECT c.relname AS name,
                       COALESCE(s.n_live_tup, 0)::bigint AS rows,
@@ -1033,15 +1184,9 @@ export function createApiMiddleware() {
               rows: row.rows == null ? null : Number(row.rows),
               sizeBytes: row.sizebytes == null ? null : Number(row.sizebytes),
             }));
-          } finally {
-            await client.end();
-          }
-        } else if (c.engine === 'sqlserver') {
-          const pool = await sql.connect({
-            server: c.host, port: c.port, user: c.user, password: c.password, database: c.database,
-            options: {encrypt: false, trustServerCertificate: true},
           });
-          try {
+        } else if (c.engine === 'sqlserver') {
+          await withSqlServerPool(c, async (pool) => {
             const result = await pool.request().input('databaseName', sql.NVarChar, c.database).query(
               `SELECT t.name AS name,
                       SUM(p.rows) AS rows,
@@ -1060,9 +1205,7 @@ export function createApiMiddleware() {
               rows: row.rows == null ? null : Number(row.rows),
               sizeBytes: row.sizeBytes == null ? null : Number(row.sizeBytes),
             }));
-          } finally {
-            await pool.close();
-          }
+          });
         } else {
           tables = await withMysqlConnection(c, async (conn) => {
             const [rows] = await conn.query<RowDataPacket[]>(
@@ -1085,7 +1228,7 @@ export function createApiMiddleware() {
         sendJson(res, 200, {ok: true, tables});
       } catch (err: unknown) {
         if (!res.writableEnded) {
-          sendJson(res, 400, {ok: false, message: mysqlErrorMessage(err)});
+          sendJson(res, errorStatus(err, 400), {ok: false, message: publicErrorMessage(err)});
         }
       }
       return;
@@ -1098,7 +1241,7 @@ export function createApiMiddleware() {
         if (!reqParsed) {
           sendJson(res, 400, {
             ok: false,
-            message: 'Host, database name, and table name are required.',
+            message: 'Host, database name, table name, and a port between 1 and 65535 are required.',
           });
           return;
         }
@@ -1115,12 +1258,7 @@ export function createApiMiddleware() {
           columnComment: string;
         }> = [];
         if (reqParsed.engine === 'postgresql') {
-          const client = new pg.Client({
-            host: reqParsed.host, port: reqParsed.port, user: reqParsed.user,
-            password: reqParsed.password, database: reqParsed.database,
-          });
-          await client.connect();
-          try {
+          await withPostgresClient(reqParsed, async (client) => {
             const result = await client.query(
               `SELECT a.attnum AS ordinal, a.attname AS name,
                       pg_catalog.format_type(a.atttypid, a.atttypmod) AS type,
@@ -1150,16 +1288,9 @@ export function createApiMiddleware() {
               extra: '',
               columnComment: String(row.comment ?? ''),
             }));
-          } finally {
-            await client.end();
-          }
-        } else if (reqParsed.engine === 'sqlserver') {
-          const pool = await sql.connect({
-            server: reqParsed.host, port: reqParsed.port, user: reqParsed.user,
-            password: reqParsed.password, database: reqParsed.database,
-            options: {encrypt: false, trustServerCertificate: true},
           });
-          try {
+        } else if (reqParsed.engine === 'sqlserver') {
+          await withSqlServerPool(reqParsed, async (pool) => {
             const result = await pool.request().input('tableName', sql.NVarChar, reqParsed.table).query(
               `SELECT c.column_id AS ordinal, c.name AS name,
                       CONCAT(t.name, CASE WHEN c.max_length >= 0 AND t.name IN ('varchar','nvarchar','varbinary') THEN CONCAT('(', CASE WHEN c.max_length = -1 THEN 'max' ELSE CAST(c.max_length AS varchar(20)) END, ')') ELSE '' END) AS type,
@@ -1190,9 +1321,7 @@ export function createApiMiddleware() {
               extra: row.identity_value ? 'identity' : '',
               columnComment: String(row.comment ?? ''),
             }));
-          } finally {
-            await pool.close();
-          }
+          });
         } else {
           columns = await withMysqlConnection(reqParsed, async (conn) => {
             const [rows] = await conn.query<RowDataPacket[]>(
@@ -1223,7 +1352,7 @@ export function createApiMiddleware() {
         sendJson(res, 200, {ok: true, columns});
       } catch (err: unknown) {
         if (!res.writableEnded) {
-          sendJson(res, 400, {ok: false, message: mysqlErrorMessage(err)});
+          sendJson(res, errorStatus(err, 400), {ok: false, message: publicErrorMessage(err)});
         }
       }
       return;
@@ -1236,19 +1365,14 @@ export function createApiMiddleware() {
         if (!reqParsed) {
           sendJson(res, 400, {
             ok: false,
-            message: 'Host, database name, and table name are required.',
+            message: 'Host, database name, table name, and a port between 1 and 65535 are required.',
           });
           return;
         }
 
         let foreignKeys: Array<{columnName: string; referencedTable: string; referencedColumn: string}> = [];
         if (reqParsed.engine === 'postgresql') {
-          const client = new pg.Client({
-            host: reqParsed.host, port: reqParsed.port, user: reqParsed.user,
-            password: reqParsed.password, database: reqParsed.database,
-          });
-          await client.connect();
-          try {
+          await withPostgresClient(reqParsed, async (client) => {
             const result = await client.query(
               `SELECT kcu.column_name AS "columnName",
                       ccu.table_name AS "referencedTable",
@@ -1267,16 +1391,9 @@ export function createApiMiddleware() {
               [reqParsed.table],
             );
             foreignKeys = result.rows;
-          } finally {
-            await client.end();
-          }
-        } else if (reqParsed.engine === 'sqlserver') {
-          const pool = await sql.connect({
-            server: reqParsed.host, port: reqParsed.port, user: reqParsed.user,
-            password: reqParsed.password, database: reqParsed.database,
-            options: {encrypt: false, trustServerCertificate: true},
           });
-          try {
+        } else if (reqParsed.engine === 'sqlserver') {
+          await withSqlServerPool(reqParsed, async (pool) => {
             const result = await pool.request().input('tableName', sql.NVarChar, reqParsed.table).query(
               `SELECT c.name AS columnName, rt.name AS referencedTable, rc.name AS referencedColumn
                FROM sys.foreign_key_columns fk
@@ -1292,16 +1409,14 @@ export function createApiMiddleware() {
               referencedTable: String(row.referencedTable),
               referencedColumn: String(row.referencedColumn),
             }));
-          } finally {
-            await pool.close();
-          }
+          });
         } else {
           foreignKeys = await withMysqlConnection(reqParsed, async (conn) => {
             const [rows] = await conn.query<RowDataPacket[]>(
               `SELECT COLUMN_NAME AS columnName, REFERENCED_TABLE_NAME AS referencedTable,
                       REFERENCED_COLUMN_NAME AS referencedColumn
                FROM information_schema.KEY_COLUMN_USAGE
-               WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND REFERENCED_TABLE_NAME IS NOT NULL
+               WHERE LOWER(TABLE_SCHEMA) = LOWER(?) AND TABLE_NAME = ? AND REFERENCED_TABLE_NAME IS NOT NULL
                ORDER BY COLUMN_NAME, REFERENCED_TABLE_NAME`,
               [reqParsed.database, reqParsed.table],
             );
@@ -1316,7 +1431,7 @@ export function createApiMiddleware() {
         sendJson(res, 200, {ok: true, foreignKeys});
       } catch (err: unknown) {
         if (!res.writableEnded) {
-          sendJson(res, 400, {ok: false, message: mysqlErrorMessage(err)});
+          sendJson(res, errorStatus(err, 400), {ok: false, message: publicErrorMessage(err)});
         }
       }
       return;
@@ -1352,7 +1467,7 @@ export function createApiMiddleware() {
         );
         sendJson(res, 200, {ok: true, report});
       } catch (error) {
-        if (!res.writableEnded) sendJson(res, 400, {ok: false, message: mysqlErrorMessage(error)});
+        if (!res.writableEnded) sendJson(res, errorStatus(error, 400), {ok: false, message: publicErrorMessage(error)});
       }
       return;
     }
@@ -1381,6 +1496,10 @@ export function createApiMiddleware() {
         }
 
         const onDuplicate = parseOnDuplicate(body);
+        if (body.allowBlockingFindings === true && !canApprove) {
+          sendJson(res, 403, {ok: false, message: BLOCKER_APPROVAL_FORBIDDEN});
+          return;
+        }
         const preflight = await inspectTransferPlan(
           configuration.source,
           configuration.destination,
@@ -1409,7 +1528,15 @@ export function createApiMiddleware() {
           batchSize,
           onDuplicate,
           verificationPolicy,
+          createdBy: actor,
         });
+        if (preflight.summary.blocking > 0 && approvalMatches) {
+          await recordAudit('migration_preflight_override_approved', {
+            action: 'start',
+            blockingFindings: preflight.summary.blocking,
+            blockingFingerprint: preflight.blockingFingerprint,
+          }, job.id, actor);
+        }
         await recordAudit('migration_configuration_saved', {
           sourceHost: configuration.source.host,
           sourceDatabase: configuration.source.database,
@@ -1422,13 +1549,14 @@ export function createApiMiddleware() {
           verificationMode: verificationPolicy.mode,
           blockingFindingsApproved: preflight.summary.blocking > 0 && approvalMatches,
           blockingFindingCount: preflight.summary.blocking,
-        }, job.id);
+        }, job.id, actor);
         enqueueMigrationJob(job.id);
         sendJson(res, 202, {ok: true, jobId: job.id, state: job.state});
       } catch (err: unknown) {
         if (!res.writableEnded) {
-          const message = mysqlErrorMessage(err);
-          sendJson(res, message.includes('DATABRIDGE_JOB_ENCRYPTION_KEY') ? 503 : 400, {ok: false, message});
+          const message = publicErrorMessage(err);
+          const status = message.includes('DATABRIDGE_JOB_ENCRYPTION_KEY') ? 503 : errorStatus(err, 400);
+          sendJson(res, status, {ok: false, message});
         }
       }
       return;

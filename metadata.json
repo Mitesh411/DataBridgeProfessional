@@ -1,5 +1,4 @@
 {
   "name": "DataBridge Pro",
-  "description": "Plan, execute, and audit MySQL database migrations with schema mapping and resumable jobs.",
-  "requestFramePermissions": []
+  "description": "Plan, execute, and audit MySQL database migrations with schema mapping and resumable jobs."
 }

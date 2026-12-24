@@ -69,6 +69,14 @@ export type MigrationJobRecord = {
   error?: string;
   pauseRequested: boolean;
   cancelRequested: boolean;
+  /**
+   * True when the batch after the last checkpoint may already be committed to the target
+   * (process stopped between target COMMIT and checkpoint persistence). The next run replays
+   * that one batch with INSERT IGNORE so it is not applied twice where unique keys exist.
+   */
+  inDoubtBatch?: boolean;
+  /** Principal that created the job. */
+  createdBy?: string;
 };
 
 export type AuditEvent = {
@@ -76,6 +84,7 @@ export type AuditEvent = {
   timestamp: string;
   action: string;
   jobId?: string;
+  actor?: string;
   details: Record<string, string | number | boolean | null>;
 };
 
@@ -88,6 +97,8 @@ function getDataDirectory(): string {
 function getStorePath(): string {
   return path.join(getDataDirectory(), 'state.json');
 }
+const INTERRUPTIBLE_STATES = new Set<JobState>(['Validating', 'Ready', 'Queued', 'Running', 'Verifying']);
+
 let store: StoreData | undefined;
 let initialization: Promise<void> | undefined;
 let writeQueue: Promise<void> = Promise.resolve();
@@ -166,16 +177,21 @@ async function ensureInitialized(): Promise<void> {
       const now = new Date().toISOString();
       const interruptedJobs: MigrationJobRecord[] = [];
       for (const job of store.jobs) {
-        if (job.state === 'Running' || job.state === 'Queued' || job.state === 'Validating' || job.state === 'Verifying') {
+        if (INTERRUPTIBLE_STATES.has(job.state)) {
+          const batchMayBeInFlight = job.state === 'Running';
           job.state = 'Failed';
           job.error = 'The server restarted while this job was active. Resume it after reviewing the last committed checkpoint.';
+          job.inDoubtBatch = Boolean(job.inDoubtBatch) || batchMayBeInFlight;
+          job.pauseRequested = false;
+          job.cancelRequested = false;
           job.updatedAt = now;
           store.audit.push({
             id: randomUUID(),
             timestamp: now,
             action: 'job_interrupted',
             jobId: job.id,
-            details: {state: 'Failed'},
+            actor: 'system',
+            details: {state: 'Failed', inDoubtBatch: job.inDoubtBatch},
           });
           interruptedJobs.push(job);
         }
@@ -205,12 +221,13 @@ async function persist(): Promise<void> {
   await rename(temporaryPath, storePath);
 }
 
-function recordAuditUnsafe(action: string, details: AuditEvent['details'], jobId?: string): AuditEvent {
+function recordAuditUnsafe(action: string, details: AuditEvent['details'], jobId?: string, actor = 'system'): AuditEvent {
   const event: AuditEvent = {
     id: randomUUID(),
     timestamp: new Date().toISOString(),
     action,
     jobId,
+    actor,
     details,
   };
   store!.audit.push(event);
@@ -223,6 +240,7 @@ function logAuditEvent(event: AuditEvent): void {
     level: event.action === 'job_failed' || event.action.endsWith('_failed') ? 'error' : 'info',
     event: event.action,
     jobId: event.jobId,
+    actor: event.actor,
     ...event.details,
   }));
 }
@@ -250,7 +268,7 @@ export async function createJob(
       cancelRequested: false,
     };
     store!.jobs.push(job);
-    const event = recordAuditUnsafe('job_queued', {state: job.state, jobCount: job.jobCount}, job.id);
+    const event = recordAuditUnsafe('job_queued', {state: job.state, jobCount: job.jobCount}, job.id, input.createdBy ?? 'system');
     await persist();
     logAuditEvent(event);
     return structuredClone(job);
@@ -293,6 +311,7 @@ export async function updateJob(
   action: string,
   details: AuditEvent['details'],
   update: (job: MigrationJobRecord) => void,
+  actor = 'system',
 ): Promise<MigrationJobRecord> {
   await ensureInitialized();
   return serialized(async () => {
@@ -300,7 +319,7 @@ export async function updateJob(
     if (!job) throw new Error('Migration job was not found.');
     update(job);
     job.updatedAt = new Date().toISOString();
-    const event = recordAuditUnsafe(action, details, id);
+    const event = recordAuditUnsafe(action, details, id, actor);
     await persist();
     logAuditEvent(event);
     return structuredClone(job);
@@ -311,10 +330,11 @@ export async function recordAudit(
   action: string,
   details: AuditEvent['details'],
   jobId?: string,
+  actor = 'system',
 ): Promise<void> {
   await ensureInitialized();
   await serialized(async () => {
-    const event = recordAuditUnsafe(action, details, jobId);
+    const event = recordAuditUnsafe(action, details, jobId, actor);
     await persist();
     logAuditEvent(event);
   });

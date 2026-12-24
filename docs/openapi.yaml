@@ -4,13 +4,25 @@ info:
   version: 1.0.0
   description: |
     HTTP API for database discovery, migration preflight and jobs, health probes,
-    metrics, and audit export. The API has no authentication or authorization;
-    keep it on a trusted network. CORS is not an access-control boundary.
+    metrics, and audit export.
+
+    Every `/api/*` request requires `Authorization: Bearer <token>`. Tokens are
+    configured as SHA-256 hashes in `DATABRIDGE_API_TOKENS` and carry roles:
+    `viewer` (jobs:read, metrics:read), `operator` (viewer plus discovery,
+    jobs:run, jobs:control, verification:run), `approver` (viewer plus
+    approvals:grant) and `admin` (all permissions, including audit:export).
+    Requests are rejected before authentication when a browser `Origin` is
+    neither same-origin nor listed in `CORS_ORIGINS` (403), and POST requests
+    must use `application/json` (415). Connection-opening routes are rate
+    limited per principal (429) and database hosts must match
+    `DATABRIDGE_ALLOWED_DB_HOSTS` (403). CORS is not an access-control boundary.
 servers:
   - url: http://localhost:3000
     description: Vite development server
   - url: http://127.0.0.1:3001
     description: Standalone backend default
+security:
+  - bearerAuth: []
 tags:
   - name: Health
   - name: Database discovery
@@ -23,6 +35,7 @@ paths:
       tags: [Health]
       summary: Check whether the backend process is responding
       operationId: getLiveness
+      security: []
       responses:
         '200':
           description: The backend process is live.
@@ -43,6 +56,7 @@ paths:
     get:
       tags: [Health]
       summary: Check whether persistent job storage is ready
+      security: []
       operationId: getReadiness
       responses:
         '200':
@@ -105,6 +119,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/AuthNotConfigured'
   /api/list-tables:
     post:
       tags: [Database discovery]
@@ -139,6 +163,16 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/InternalError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/AuthNotConfigured'
   /api/table-schema:
     post:
       tags: [Database discovery]
@@ -180,6 +214,16 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/InternalError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/AuthNotConfigured'
   /api/table-foreign-keys:
     post:
       tags: [Database discovery]
@@ -221,6 +265,16 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/InternalError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/AuthNotConfigured'
   /api/preflight:
     post:
       tags: [Preflight]
@@ -263,6 +317,16 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/InternalError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/AuthNotConfigured'
   /api/mapped-transfer:
     post:
       tags: [Migration jobs]
@@ -272,6 +336,7 @@ paths:
         The backend runs a fresh preflight before accepting the job. A blocking
         report returns 409; review it and retry with allowBlockingFindings set
         to true and approvedBlockingFingerprint equal to the returned fingerprint.
+        Approving blockers requires the approvals:grant permission (403 otherwise).
         PostgreSQL and SQL Server transfer execution is not enabled. The accepted
         request returns a job identifier; poll its status for progress.
       requestBody:
@@ -319,13 +384,21 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Job encryption key is missing or invalid.
+          description: Job encryption key is missing or invalid, or no API tokens are configured.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/InternalError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /api/migration-jobs:
     get:
       tags: [Migration jobs]
@@ -348,6 +421,12 @@ paths:
                       $ref: '#/components/schemas/MigrationJob'
         '500':
           $ref: '#/components/responses/InternalError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/AuthNotConfigured'
   /api/migration-jobs/{id}:
     parameters:
       - $ref: '#/components/parameters/JobId'
@@ -376,6 +455,12 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/InternalError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/AuthNotConfigured'
   /api/migration-jobs/{id}/verification:
     parameters:
       - $ref: '#/components/parameters/JobId'
@@ -416,6 +501,12 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/InternalError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/AuthNotConfigured'
   /api/migration-jobs/{id}/verify:
     parameters:
       - $ref: '#/components/parameters/JobId'
@@ -423,6 +514,12 @@ paths:
       tags: [Migration jobs]
       summary: Run or re-run read-only post-transfer data quality verification
       operationId: verifyMigrationJob
+      description: |
+        Uses the policy stored on the job. A supplied verificationPolicy may only
+        make it stricter (a stronger mode, extra checks, or a larger sample); any
+        weaker field returns 409. A Failed job is verifiable only when every
+        table finished transferring, so verification can never mark a partial
+        transfer Completed.
       requestBody:
         required: false
         content:
@@ -454,7 +551,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: Job state or missing transfer results prevent verification.
+          description: |
+            Job state or incomplete transfer results prevent verification, or the
+            request tried to relax the stored verification policy.
           content:
             application/json:
               schema:
@@ -467,6 +566,16 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/InternalError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/AuthNotConfigured'
   /api/migration-jobs/{id}/approve-verification:
     parameters:
       - $ref: '#/components/parameters/JobId'
@@ -474,6 +583,7 @@ paths:
       tags: [Migration jobs]
       summary: Approve post-transfer verification drift and mark an awaiting job Completed
       operationId: approveMigrationJobVerification
+      description: Requires the approvals:grant permission (approver or admin role). The approver is recorded in the audit log.
       requestBody:
         required: true
         content:
@@ -506,6 +616,14 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/InternalError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '503':
+          $ref: '#/components/responses/AuthNotConfigured'
   /api/migration-jobs/{id}/pause:
     parameters:
       - $ref: '#/components/parameters/JobId'
@@ -535,6 +653,14 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/InternalError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '503':
+          $ref: '#/components/responses/AuthNotConfigured'
   /api/migration-jobs/{id}/cancel:
     parameters:
       - $ref: '#/components/parameters/JobId'
@@ -564,6 +690,14 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/InternalError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '503':
+          $ref: '#/components/responses/AuthNotConfigured'
   /api/migration-jobs/{id}/resume:
     parameters:
       - $ref: '#/components/parameters/JobId'
@@ -574,7 +708,12 @@ paths:
       description: |
         The backend repeats preflight. If blocking findings remain, the response
         includes the current report; approve only after review by sending
-        allowBlockingFindings and the matching approvedBlockingFingerprint.
+        allowBlockingFindings and the matching approvedBlockingFingerprint, which
+        additionally requires the approvals:grant permission. If the backend
+        stopped while a batch was in flight, the first batch is replayed with
+        INSERT IGNORE so rows committed before the interruption are not inserted
+        twice; the audit event job_in_doubt_batch_replayed records whether a
+        target unique key guarantees idempotency.
         PostgreSQL and SQL Server transfer execution is not enabled.
       requestBody:
         required: false
@@ -611,6 +750,16 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/InternalError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/AuthNotConfigured'
   /api/metrics:
     get:
       tags: [Observability]
@@ -633,6 +782,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/AuthNotConfigured'
   /api/audit-export:
     get:
       tags: [Observability]
@@ -661,7 +816,18 @@ paths:
                       $ref: '#/components/schemas/AuditEvent'
         '500':
           $ref: '#/components/responses/InternalError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/AuthNotConfigured'
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Opaque API token. Only its SHA-256 hash is configured on the server.
   parameters:
     JobId:
       name: id
@@ -672,6 +838,47 @@ components:
         type: string
         pattern: '^[0-9a-fA-F-]{36}$'
   responses:
+    Unauthorized:
+      description: Missing or invalid bearer token.
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: |
+        The token lacks the permission this route requires, the browser Origin is not
+        allowed, or (for connection-opening routes) the database host is not in
+        DATABRIDGE_ALLOWED_DB_HOSTS.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    UnsupportedMediaType:
+      description: POST bodies must be sent with Content-Type application/json.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    RateLimited:
+      description: Too many connection-opening requests for this principal in the current minute.
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    AuthNotConfigured:
+      description: The server has no API tokens configured and authentication is not disabled.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
     InternalError:
       description: An unexpected server or persistence error.
       content:

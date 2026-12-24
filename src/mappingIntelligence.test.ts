@@ -70,9 +70,13 @@ test('mapping suggestions surface binary and family conversion risk', () => {
   assert.equal(suggestion?.conversionRisk, 'blocking');
 });
 
-test('mapping learning scopes separate databases, engines, and table pairs', () => {
-  const first = mappingLearningScope('mysql', 'source_a', 'users', 'mysql', 'target_a', 'users');
-  const second = mappingLearningScope('mysql', 'source_b', 'users', 'mysql', 'target_a', 'users');
-  assert.notEqual(first, second);
-  assert.match(first, /^databridge-mapping-v1:/);
+test('mapping learning scopes separate hosts, databases, engines, and table pairs', () => {
+  const target = {engine: 'mysql', host: 'target.internal', database: 'target_a', table: 'users'};
+  const first = mappingLearningScope({engine: 'mysql', host: 'db1.internal', database: 'source_a', table: 'users'}, target);
+  const otherDatabase = mappingLearningScope({engine: 'mysql', host: 'db1.internal', database: 'source_b', table: 'users'}, target);
+  const otherHost = mappingLearningScope({engine: 'mysql', host: 'db2.internal', database: 'source_a', table: 'users'}, target);
+  const otherEngine = mappingLearningScope({engine: 'mariadb', host: 'db1.internal', database: 'source_a', table: 'users'}, target);
+  assert.equal(new Set([first, otherDatabase, otherHost, otherEngine]).size, 4);
+  assert.equal(first, mappingLearningScope({engine: 'mysql', host: 'DB1.internal ', database: 'source_a', table: 'users'}, target));
+  assert.match(first, /^databridge-mapping-v2\|/);
 });

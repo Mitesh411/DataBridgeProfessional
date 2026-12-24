@@ -12,7 +12,8 @@ DataBridge Professional is a React and Node.js migration workspace for configuri
 - Deterministic schema diffs and ranked mapping suggestions with confidence and conversion-risk evidence.
 - Individual, bulk, and opt-in project-scoped mapping decisions.
 - Read-only preflight reports for missing tables or columns, key conflicts, foreign-key order, type/nullability/default risks, and transfer estimates.
-- Server-owned MySQL/MariaDB jobs with batched inserts, checkpoints, pause, cancel, and resume controls.
+- Post-transfer data quality verification with row counts, key coverage, foreign-key orphan checks, aggregate SHA-256 XOR checksums, optional sampled-row comparison, downloadable JSON reports, and configurable drift policies (`advisory`, `require-approval`, `block-completion`).
+- Server-owned MySQL/MariaDB jobs with batched inserts, checkpoints, pause, cancel, and resume controls, plus a CLI migration runner for two separate MySQL databases.
 - Durable JSON job/audit storage, Prometheus metrics, audit export, liveness probes, and readiness probes.
 - Standalone Express backend plus a Vite development adapter.
 - PostgreSQL and SQL Server connection, table, column, and foreign-key discovery; transfer execution is not yet enabled for them.
@@ -115,13 +116,21 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 
 Set the generated 64-character hexadecimal value as `DATABRIDGE_JOB_ENCRYPTION_KEY` in `.env.local`.
 
+Configure API access in `.env.local`. For a local-only dev server (bound to `127.0.0.1`) you may set `DATABRIDGE_AUTH_DISABLED=true`; otherwise generate a token and store only its hash:
+
+```powershell
+node -e "const c=require('node:crypto');const t=c.randomBytes(32).toString('base64url');console.log('token:',t);console.log('hash: ',c.createHash('sha256').update(t).digest('hex'))"
+```
+
+Set `DATABRIDGE_API_TOKENS=local-admin:admin:<hash>` and paste the token into the **API access token** field in the app header. For local Docker MySQL fixtures, also set `DATABRIDGE_DB_TLS=encrypt-only` (the default `verify` requires a trusted database certificate).
+
 Start the Vite application:
 
 ```powershell
 npm run dev
 ```
 
-Open `http://localhost:3000`.
+Open `http://localhost:3000` (the dev server binds to `127.0.0.1` only).
 
 To run the standalone API and app instead:
 
@@ -152,6 +161,8 @@ Run the backend with watch mode:
 npm run dev:backend
 ```
 
+Every `/api/*` call requires `Authorization: Bearer <token>`; health probes are unauthenticated. Roles: `viewer` (read jobs and metrics), `operator` (discovery, run/control jobs, re-run verification), `approver` (approve blockers and verification drift), and `admin` (everything, including audit export).
+
 Useful endpoints:
 
 - `GET /health/live`
@@ -163,6 +174,9 @@ Useful endpoints:
 - `POST /api/migration-jobs/:id/pause`
 - `POST /api/migration-jobs/:id/cancel`
 - `POST /api/migration-jobs/:id/resume`
+- `GET /api/migration-jobs/:id/verification`
+- `POST /api/migration-jobs/:id/verify`
+- `POST /api/migration-jobs/:id/approve-verification`
 - `GET /api/metrics`
 - `GET /api/audit-export`
 
@@ -170,13 +184,129 @@ See the [OpenAPI 3.1 specification](docs/openapi.yaml) for the machine-readable 
 
 ### Container
 
-Set `DATABRIDGE_JOB_ENCRYPTION_KEY` in the environment, then run:
+Set `DATABRIDGE_JOB_ENCRYPTION_KEY` and `DATABRIDGE_API_TOKENS` in the environment (plus `DATABRIDGE_ALLOWED_DB_HOSTS` for your database hosts), then run:
 
 ```powershell
 docker compose up --build
 ```
 
 Compose publishes the service only on `127.0.0.1:3001` and stores job state in a named volume.
+
+## How to Run Locally
+
+Use this local setup to spin up two separate MySQL 8.0 instances (**Source Database** and **Destination Database**) and execute a full preflight, batched transfer, and post-transfer verification via either the CLI runner or the DataBridge web UI.
+
+<!-- mermaid-checked: no \n, no em-dash/en-dash, no {} in labels, subgraphs are id["label"], arrows are -->|"label"|, all subgraphs closed by end, ids unique -->
+```mermaid
+flowchart TD
+    Dev(("Developer"))
+    Env["Configure .env and .env.local secrets"]
+    Compose["docker compose -f compose.mysql.yaml up -d"]
+
+    subgraph LocalDbs["Separate Local MySQL 8.0 Instances"]
+        SourceInit["db/source/init.sql"]
+        SourceMysql[("Source Database: 127.0.0.1:3307 / source_db")]
+        DestInit["db/destination/init.sql"]
+        DestMysql[("Destination Database: 127.0.0.1:3308 / destination_db")]
+    end
+
+    subgraph CliFlow["Option A: CLI Migration Runner"]
+        PlanFile["db/migration-plan.json"]
+        DryRun["npm run migrate:dry-run"]
+        RunMigrate["npm run migrate"]
+        MigrateEngine["backend/migrate.ts"]
+    end
+
+    subgraph UiFlow["Option B: Web UI Wizard"]
+        StartUi["npm run dev (port 3000) or npm start (port 3001)"]
+        WizardSteps["Connect -> Select Tables -> Map Columns -> Transfer"]
+        ApiRoutes["Shared /api/* endpoints"]
+    end
+
+    subgraph QualityGates["Validation and Verification"]
+        PreflightGate["Read-only Preflight (backend/preflight.ts)"]
+        BatchTransfer["Keyset-Paginated Transactional Batches"]
+        VerifyGate["Post-Transfer Verification (backend/verification.ts)"]
+        ReportOut["JSON Verification Report and Drift Policy Gate"]
+    end
+
+    Dev --> Env
+    Env --> Compose
+    Compose --> SourceInit
+    Compose --> DestInit
+    SourceInit -->|"Seeds customers, products, orders, order_items"| SourceMysql
+    DestInit -->|"Creates empty target_* schema"| DestMysql
+
+    Dev -->|"CLI workflow"| PlanFile
+    PlanFile --> DryRun
+    DryRun -->|"Preflight only"| PreflightGate
+    PlanFile --> RunMigrate
+    RunMigrate --> MigrateEngine
+    MigrateEngine --> PreflightGate
+
+    Dev -->|"Browser workflow"| StartUi
+    StartUi --> WizardSteps
+    WizardSteps --> ApiRoutes
+    ApiRoutes --> PreflightGate
+
+    PreflightGate -->|"Reads metadata"| SourceMysql
+    PreflightGate -->|"Reads metadata"| DestMysql
+    PreflightGate -->|"No unapproved blockers"| BatchTransfer
+    BatchTransfer -->|"Keyset SELECT"| SourceMysql
+    BatchTransfer -->|"Parameterized INSERT / INSERT IGNORE"| DestMysql
+    BatchTransfer --> VerifyGate
+    VerifyGate -->|"Row counts, keys, FKs, checksums, samples"| SourceMysql
+    VerifyGate -->|"Row counts, keys, FKs, checksums, samples"| DestMysql
+    VerifyGate --> ReportOut
+```
+
+### Step-by-step local run
+
+1. **Install dependencies and create local environment files**:
+
+```powershell
+npm install
+Copy-Item .env.example .env.local
+Copy-Item .env.example .env
+```
+
+2. **Generate an encryption key and configure local database passwords**:
+
+```powershell
+node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+```
+
+Set `DATABRIDGE_JOB_ENCRYPTION_KEY` and either `DATABRIDGE_API_TOKENS` or `DATABRIDGE_AUTH_DISABLED=true` in `.env.local`, and set `SOURCE_DB_PASSWORD`, `MYSQL_SOURCE_ROOT_PASSWORD`, `DEST_DB_PASSWORD`, and `MYSQL_DEST_ROOT_PASSWORD` in `.env` (or your shell environment). The local containers use self-signed certificates, so set `DATABRIDGE_DB_TLS=encrypt-only` in both files. The default database allow-list (`localhost,127.0.0.0/8,::1`) already covers the local containers. Never commit `.env` or `.env.local`.
+
+3. **Start the two separate MySQL databases**:
+
+```powershell
+docker compose -f compose.mysql.yaml up -d
+```
+
+- **Source Database**: `127.0.0.1:3307`, database `source_db`, seeded with `customers`, `products`, `orders`, and `order_items` via [db/source/init.sql](db/source/init.sql).
+- **Destination Database**: `127.0.0.1:3308`, database `destination_db`, initialized with `target_customers`, `target_products`, `target_orders`, and `target_order_items` via [db/destination/init.sql](db/destination/init.sql).
+
+4. **Run the migration via CLI** (uses [db/migration-plan.json](db/migration-plan.json)):
+
+```powershell
+npm run migrate:dry-run
+npm run migrate
+```
+
+5. **Or run the migration via the Web UI**:
+
+```powershell
+npm run dev
+```
+
+Open `http://localhost:3000`, enter the Source (`127.0.0.1:3307`, `source_db`) and Destination (`127.0.0.1:3308`, `destination_db`) connections, map tables/columns, run read-only preflight, start the transfer, and review or download the post-transfer verification report.
+
+6. **Tear down local MySQL containers when finished**:
+
+```powershell
+docker compose -f compose.mysql.yaml down -v
+```
 
 ## Configuration
 
@@ -186,10 +316,18 @@ The `.env.example` template defines:
 - `DATABRIDGE_DATA_DIR`: Optional job, checkpoint, and audit directory. Default: `.databridge-data`.
 - `HOST`: Standalone listener host. Default: `127.0.0.1`.
 - `PORT`: Standalone listener port. Default: `3001`.
-- `CORS_ORIGINS`: Exact comma-separated browser origins for a separately hosted frontend.
+- `DATABRIDGE_API_TOKENS`: Required (unless auth is disabled). Comma- or newline-separated `name:role[+role]:sha256hex` entries; only token hashes are stored.
+- `DATABRIDGE_AUTH_DISABLED`: `true` grants admin to every request. Allowed only when the server binds to a loopback host. Default: `false`.
+- `DATABRIDGE_ALLOWED_DB_HOSTS`: Database hosts the API may connect to (hostnames, `*.suffix`, IPs, CIDRs, or `*`). Default: `localhost,127.0.0.0/8,::1`.
+- `DATABRIDGE_RATE_LIMIT_PER_MINUTE`: Per-principal limit for connection-opening routes. Default: `60`.
+- `DATABRIDGE_DB_TLS`: `verify` (default), `encrypt-only`, or `disabled` for MySQL, PostgreSQL, and SQL Server connections.
+- `DATABRIDGE_DB_TLS_CA_FILE`: Optional PEM CA bundle for verifying database certificates.
+- `CORS_ORIGINS`: Exact comma-separated browser origins for a separately hosted frontend. Same-origin requests are always allowed.
 - `VITE_API_BASE_URL`: Frontend build-time API origin. Leave empty for same-origin hosting.
+- `SOURCE_DB_HOST`, `SOURCE_DB_PORT`, `SOURCE_DB_NAME`, `SOURCE_DB_USER`, `SOURCE_DB_PASSWORD`, `MYSQL_SOURCE_ROOT_PASSWORD`: Source MySQL instance settings used by `compose.mysql.yaml` and `npm run migrate`.
+- `DEST_DB_HOST`, `DEST_DB_PORT`, `DEST_DB_NAME`, `DEST_DB_USER`, `DEST_DB_PASSWORD`, `MYSQL_DEST_ROOT_PASSWORD`: Destination MySQL instance settings used by `compose.mysql.yaml` and `npm run migrate`.
 
-Keep `.env.local` and the encryption key out of source control. Keep the key stable across restarts or saved jobs cannot be decrypted.
+Keep `.env.local`, the encryption key, and API tokens out of source control. Keep the key stable across restarts or saved jobs cannot be decrypted. If an earlier copy of `.env.example` was used to create your local files, rotate the encryption key and database passwords: older templates shipped sample values.
 
 ## Tech Stack
 
@@ -215,17 +353,17 @@ npm run build
 npm run preview
 ```
 
-The current test suite covers job persistence, standalone health/CORS behavior, preflight rules, database identifier/port behavior, and deterministic mapping intelligence.
+The current test suite covers job persistence and restart recovery, API authentication/RBAC/origin/content-type/rate-limit gates, the database host allow-list and TLS modes, verification-policy locking, in-doubt batch replay, standalone health/CORS/security headers, preflight rules (including foreign-key source identity), post-transfer data quality verification, programmatic/CLI migration execution, and deterministic mapping intelligence. API tests use an in-memory MySQL test double; no live database integration suite is configured.
 
 ## Known Gaps and Safety Notes
 
-- The API has no authentication or authorization and forwards database credentials from the browser.
-- MySQL and database TLS options are not fully managed; use the service only on a trusted network until security work is complete.
+- Authentication uses static role-based API tokens; SSO/OIDC, token expiry, and per-user sessions are not implemented.
+- Database credentials are still entered in the browser and forwarded to the API; credential references/secret-manager integration is not implemented.
 - The JSON store is single-process and is not suitable for horizontally scaled replicas.
 - PostgreSQL and SQL Server support discovery but do not yet support mapped transfer execution or engine-specific preflight.
 - Oracle, Snowflake, and other warehouse targets are not implemented.
-- Post-transfer reconciliation is not implemented.
-- A crash between a committed target batch and checkpoint persistence may require manual review before resume.
+- Post-transfer reconciliation is implemented for MySQL/MariaDB with row counts, key coverage, foreign-key validity, aggregate checksums, optional sampled-row comparison, and configurable drift policies.
+- After a crash between a committed target batch and checkpoint persistence, resume replays that batch with `INSERT IGNORE`. This is idempotent only when the target has a mapped primary or unique key; the audit log records which case applied.
 - Database integration and browser end-to-end suites are not configured.
 - No license file is currently included.
 
@@ -245,6 +383,6 @@ Before submitting a change:
 ## Notes
 
 - Use disposable databases for API and transfer testing.
-- Do not expose the standalone backend publicly until authentication, authorization, credential management, and MySQL/database TLS are implemented.
+- Do not expose the standalone backend publicly until SSO and managed credential references are implemented; keep it behind a TLS reverse proxy on a private network.
 - Browse the [documentation index](docs/index.md) for architecture, development, operations, and API references.
 - Review [ProductRoadmap.md](ProductRoadmap.md) for completed foundations and remaining roadmap work.

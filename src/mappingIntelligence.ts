@@ -22,23 +22,25 @@ export type ApprovedMapping = {
   acceptedAt: string;
 };
 
-export function mappingLearningScope(
-  sourceEngine: string,
-  sourceDatabase: string,
-  sourceTable: string,
-  targetEngine: string,
-  targetDatabase: string,
-  targetTable: string,
-): string {
-  return [
-    'databridge-mapping-v1',
-    sourceEngine,
-    sourceDatabase,
-    sourceTable,
-    targetEngine,
-    targetDatabase,
-    targetTable,
-  ].join(':');
+export type MappingScopeEndpoint = {
+  engine: string;
+  host: string;
+  database: string;
+  table: string;
+};
+
+/**
+ * Learned mappings are keyed by the exact source and target server, database, and table,
+ * so two servers that share database or table names never share learned decisions.
+ */
+export function mappingLearningScope(source: MappingScopeEndpoint, target: MappingScopeEndpoint): string {
+  const part = (endpoint: MappingScopeEndpoint) => [
+    endpoint.engine,
+    endpoint.host.trim().toLowerCase(),
+    endpoint.database,
+    endpoint.table,
+  ].map((value) => encodeURIComponent(value)).join(':');
+  return ['databridge-mapping-v2', part(source), part(target)].join('|');
 }
 
 export function loadApprovedMappings(scope: string): ApprovedMapping[] {

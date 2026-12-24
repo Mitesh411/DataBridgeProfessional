@@ -177,6 +177,49 @@ export function parseVerificationPolicy(raw: unknown): VerificationPolicy {
   };
 }
 
+const MODE_STRENGTH: Record<VerificationPolicyMode, number> = {
+  advisory: 0,
+  'require-approval': 1,
+  'block-completion': 2,
+};
+
+/**
+ * Merges a re-verification request into a job's stored policy. Requests may only make the
+ * policy stricter (stronger mode, additional checks, larger samples); any attempt to relax
+ * a stored setting is reported in `relaxations` and must be rejected by the caller.
+ */
+export function strengthenVerificationPolicy(
+  stored: VerificationPolicy,
+  requestedRaw: unknown,
+): {policy: VerificationPolicy; relaxations: string[]; strengthened: boolean} {
+  const base: VerificationPolicy = {...stored, enabled: true};
+  if (requestedRaw === undefined || requestedRaw === null) {
+    return {policy: base, relaxations: [], strengthened: false};
+  }
+  const requested = parseVerificationPolicy({...(requestedRaw as Record<string, unknown>), enabled: true});
+  const raw = typeof requestedRaw === 'object' && !Array.isArray(requestedRaw) ? requestedRaw as Record<string, unknown> : {};
+  const relaxations: string[] = [];
+  if ('mode' in raw && MODE_STRENGTH[requested.mode] < MODE_STRENGTH[base.mode]) relaxations.push(`mode (stored: ${base.mode})`);
+  const checks = ['checksumValidation', 'foreignKeyValidation', 'keyCoverageValidation', 'sampleComparison'] as const;
+  for (const check of checks) {
+    if (check in raw && base[check] && !requested[check]) relaxations.push(check);
+  }
+  if ('sampleSize' in raw && base.sampleComparison && requested.sampleSize < base.sampleSize) {
+    relaxations.push(`sampleSize (stored: ${base.sampleSize})`);
+  }
+  const merged: VerificationPolicy = {
+    enabled: true,
+    mode: MODE_STRENGTH[requested.mode] > MODE_STRENGTH[base.mode] ? requested.mode : base.mode,
+    checksumValidation: base.checksumValidation || requested.checksumValidation,
+    foreignKeyValidation: base.foreignKeyValidation || requested.foreignKeyValidation,
+    keyCoverageValidation: base.keyCoverageValidation || requested.keyCoverageValidation,
+    sampleComparison: base.sampleComparison || requested.sampleComparison,
+    sampleSize: Math.max(base.sampleComparison ? base.sampleSize : 0, requested.sampleComparison ? requested.sampleSize : 0) || base.sampleSize,
+  };
+  const strengthened = JSON.stringify(merged) !== JSON.stringify(base);
+  return {policy: merged, relaxations, strengthened};
+}
+
 export function computeMismatchFingerprint(findings: VerificationFinding[]): string {
   const mismatches = findings
     .filter((finding) => finding.severity === 'mismatch')
@@ -524,7 +567,7 @@ async function readUniqueIndexes(
   const [rows] = await connection.query<RowDataPacket[]>(
     `SELECT INDEX_NAME AS indexName, COLUMN_NAME AS columnName, SEQ_IN_INDEX AS seq
      FROM information_schema.STATISTICS
-     WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND NON_UNIQUE = 0
+     WHERE LOWER(TABLE_SCHEMA) = LOWER(?) AND TABLE_NAME = ? AND NON_UNIQUE = 0
      ORDER BY INDEX_NAME, SEQ_IN_INDEX`,
     [database, table],
   );
@@ -553,7 +596,7 @@ async function readForeignKeys(
     `SELECT COLUMN_NAME AS columnName, REFERENCED_TABLE_NAME AS referencedTable,
             REFERENCED_COLUMN_NAME AS referencedColumn
      FROM information_schema.KEY_COLUMN_USAGE
-     WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND REFERENCED_TABLE_NAME IS NOT NULL
+     WHERE LOWER(TABLE_SCHEMA) = LOWER(?) AND TABLE_NAME = ? AND REFERENCED_TABLE_NAME IS NOT NULL
      ORDER BY COLUMN_NAME, REFERENCED_TABLE_NAME`,
     [database, table],
   );

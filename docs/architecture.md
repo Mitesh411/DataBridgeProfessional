@@ -11,7 +11,7 @@ DataBridge Professional is a React SPA backed by one shared API middleware. The 
 5. MySQL/MariaDB support connection discovery, read-only preflight, and transfer execution. PostgreSQL and SQL Server currently support connection and metadata discovery only; preflight and transfer return `501` for those engines.
 6. Server-owned jobs run in a single-process queue. Job configuration and checkpoint keys are encrypted in the JSON store; status, metrics, and audit exports are exposed through API routes.
 
-The backend has no authentication or authorization and does not configure verified database TLS. Its JSON persistence is single-process. Keep the service on a trusted network; CORS is not an access-control boundary.
+Every `/api/*` request passes a shared gate in `backend/security.ts` (origin check, JSON content type, bearer-token authentication, role permission, and a per-principal rate limit on connection-opening routes). Database connections are restricted to `DATABRIDGE_ALLOWED_DB_HOSTS` and use TLS per `DATABRIDGE_DB_TLS` (`verify` by default). Tokens are static and SSO is not implemented; database credentials still come from the browser. JSON persistence is single-process. Keep the service on a private network behind TLS; CORS is not an access-control boundary.
 
 ## Diagrams and contracts
 

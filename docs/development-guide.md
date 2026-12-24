@@ -80,4 +80,4 @@ Use disposable database instances for manual discovery and transfer testing. Nev
 
 ## Security boundary
 
-The API currently has no authentication or authorization. Database credentials are sent from the browser to the configured API in JSON request bodies. CORS is not authentication; keep the API on a trusted network until authentication, authorization, managed credential handling, and database TLS are implemented.
+The API requires a role-based bearer token on every `/api/*` request (`DATABRIDGE_API_TOKENS`); for a loopback-only dev server you may set `DATABRIDGE_AUTH_DISABLED=true`. The UI sends the token entered in the header's **API access token** field (kept in `sessionStorage`) via `apiFetch` in `src/api.ts`; never call `fetch(apiUrl(...))` directly for API routes. Database credentials are still sent from the browser in JSON request bodies, hosts must match `DATABRIDGE_ALLOWED_DB_HOSTS`, and database TLS defaults to `verify` (use `encrypt-only` for local Docker fixtures). CORS is not authentication.

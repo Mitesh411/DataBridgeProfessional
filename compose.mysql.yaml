@@ -1,0 +1,42 @@
+services:
+  mysql-source:
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_SOURCE_ROOT_PASSWORD:?Set MYSQL_SOURCE_ROOT_PASSWORD in the environment}
+      MYSQL_DATABASE: ${SOURCE_DB_NAME:-source_db}
+      MYSQL_USER: ${SOURCE_DB_USER:-source_user}
+      MYSQL_PASSWORD: ${SOURCE_DB_PASSWORD:?Set SOURCE_DB_PASSWORD in the environment}
+    ports:
+      - "127.0.0.1:${SOURCE_DB_PORT:-3307}:3306"
+    volumes:
+      - mysql-source-data:/var/lib/mysql
+      - ./db/source/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  mysql-destination:
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_DEST_ROOT_PASSWORD:?Set MYSQL_DEST_ROOT_PASSWORD in the environment}
+      MYSQL_DATABASE: ${DEST_DB_NAME:-destination_db}
+      MYSQL_USER: ${DEST_DB_USER:-dest_user}
+      MYSQL_PASSWORD: ${DEST_DB_PASSWORD:?Set DEST_DB_PASSWORD in the environment}
+    ports:
+      - "127.0.0.1:${DEST_DB_PORT:-3308}:3306"
+    volumes:
+      - mysql-destination-data:/var/lib/mysql
+      - ./db/destination/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  mysql-source-data:
+  mysql-destination-data:

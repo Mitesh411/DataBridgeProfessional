@@ -19,6 +19,7 @@
     "node_modules",
     "dist",
     "build",
-    "**/*.test.ts"
+    "**/*.test.ts",
+    "backend/test-support/**"
   ]
 }

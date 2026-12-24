@@ -1,0 +1,60 @@
+{
+  "batchSize": 500,
+  "onDuplicate": "ignore",
+  "verificationPolicy": {
+    "enabled": true,
+    "mode": "block-completion",
+    "keyCoverageValidation": true,
+    "foreignKeyValidation": true,
+    "checksumValidation": true,
+    "sampleComparison": true,
+    "sampleSize": 25
+  },
+  "jobs": [
+    {
+      "sourceTable": "customers",
+      "targetTable": "target_customers",
+      "columnBindings": {
+        "id": { "kind": "source", "sourceColumn": "id" },
+        "customer_name": { "kind": "source", "sourceColumn": "full_name" },
+        "email": { "kind": "source", "sourceColumn": "email" },
+        "account_tier": { "kind": "source", "sourceColumn": "tier" },
+        "migrated_from": { "kind": "literal", "value": "source_db" },
+        "created_at": { "kind": "source", "sourceColumn": "created_at" }
+      }
+    },
+    {
+      "sourceTable": "products",
+      "targetTable": "target_products",
+      "columnBindings": {
+        "id": { "kind": "source", "sourceColumn": "id" },
+        "sku": { "kind": "source", "sourceColumn": "sku" },
+        "name": { "kind": "source", "sourceColumn": "product_name" },
+        "price": { "kind": "source", "sourceColumn": "unit_price" },
+        "active": { "kind": "source", "sourceColumn": "in_stock" }
+      }
+    },
+    {
+      "sourceTable": "orders",
+      "targetTable": "target_orders",
+      "columnBindings": {
+        "id": { "kind": "source", "sourceColumn": "id" },
+        "customer_id": { "kind": "source", "sourceColumn": "customer_id" },
+        "status": { "kind": "source", "sourceColumn": "order_status" },
+        "total_amount": { "kind": "source", "sourceColumn": "total_amount" },
+        "ordered_at": { "kind": "source", "sourceColumn": "ordered_at" }
+      }
+    },
+    {
+      "sourceTable": "order_items",
+      "targetTable": "target_order_items",
+      "columnBindings": {
+        "id": { "kind": "source", "sourceColumn": "id" },
+        "order_id": { "kind": "source", "sourceColumn": "order_id" },
+        "product_id": { "kind": "source", "sourceColumn": "product_id" },
+        "quantity": { "kind": "source", "sourceColumn": "quantity" },
+        "line_total": { "kind": "source", "sourceColumn": "line_total" }
+      }
+    }
+  ]
+}
